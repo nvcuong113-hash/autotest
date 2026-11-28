@@ -78,6 +78,8 @@ def generate_test_data(fields: list[dict[str, Any]], seed: str) -> dict[str, Any
                     raise PlatformValidationError(f"Invalid days_range for {name}.")
                 value = (start + timedelta(days=rng.randint(0, days))).isoformat()
             elif kind == "reference":
+                if not source:
+                    raise PlatformValidationError(f"Reference field {name} requires from_field.")
                 value = generated[source]
             else:
                 raise PlatformValidationError(f"Unsupported test-data type: {kind}.")
