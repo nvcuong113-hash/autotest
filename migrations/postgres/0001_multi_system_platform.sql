@@ -23,31 +23,33 @@ CREATE TABLE IF NOT EXISTS platform_projects (
 );
 
 CREATE TABLE IF NOT EXISTS platform_systems (
-    system_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    system_id TEXT NOT NULL,
     name TEXT NOT NULL,
     system_type TEXT NOT NULL DEFAULT 'WEB',
     profile_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (project_id, system_id)
+    PRIMARY KEY (project_id, system_id)
 );
 
 CREATE TABLE IF NOT EXISTS platform_modules (
-    system_id TEXT NOT NULL REFERENCES platform_systems(system_id),
+    project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    system_id TEXT NOT NULL,
     module_id TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (system_id, module_id)
+    PRIMARY KEY (project_id, system_id, module_id),
+    FOREIGN KEY (project_id, system_id) REFERENCES platform_systems(project_id, system_id)
 );
 
 CREATE TABLE IF NOT EXISTS platform_environments (
-    environment_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    environment_id TEXT NOT NULL,
     name TEXT NOT NULL,
     environment_type TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (project_id, environment_id)
+    PRIMARY KEY (project_id, environment_id)
 );
 
 CREATE TABLE IF NOT EXISTS platform_system_connections (
@@ -58,7 +60,7 @@ CREATE TABLE IF NOT EXISTS platform_system_connections (
     secret_ref TEXT,
     allowed_hosts JSONB NOT NULL DEFAULT '[]'::jsonb,
     settings JSONB NOT NULL DEFAULT '{}'::jsonb,
-    PRIMARY KEY (environment_id, system_id),
+    PRIMARY KEY (project_id, environment_id, system_id),
     FOREIGN KEY (project_id, environment_id) REFERENCES platform_environments(project_id, environment_id),
     FOREIGN KEY (project_id, system_id) REFERENCES platform_systems(project_id, system_id)
 );
@@ -79,14 +81,14 @@ CREATE TABLE IF NOT EXISTS platform_requirements (
 );
 
 CREATE TABLE IF NOT EXISTS platform_scenarios (
-    scenario_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    scenario_id TEXT NOT NULL,
     name TEXT NOT NULL,
     objective TEXT NOT NULL DEFAULT '',
     scenario_type TEXT NOT NULL DEFAULT 'FUNCTIONAL',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (project_id, scenario_id)
+    PRIMARY KEY (project_id, scenario_id)
 );
 
 CREATE TABLE IF NOT EXISTS platform_scenario_requirements (
@@ -124,15 +126,15 @@ CREATE TABLE IF NOT EXISTS platform_test_case_requirements (
 );
 
 CREATE TABLE IF NOT EXISTS platform_workflows (
-    workflow_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    workflow_id TEXT NOT NULL,
     name TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
     definition JSONB NOT NULL,
     status TEXT NOT NULL DEFAULT 'DRAFT',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (project_id, workflow_id, version)
+    PRIMARY KEY (project_id, workflow_id, version)
 );
 
 CREATE TABLE IF NOT EXISTS platform_test_plans (
@@ -203,7 +205,7 @@ CREATE TABLE IF NOT EXISTS platform_step_executions (
     UNIQUE (job_id, execution_id),
     FOREIGN KEY (job_id, project_id) REFERENCES platform_jobs(job_id, project_id),
     FOREIGN KEY (project_id, system_id) REFERENCES platform_systems(project_id, system_id),
-    FOREIGN KEY (system_id, module_id) REFERENCES platform_modules(system_id, module_id)
+    FOREIGN KEY (project_id, system_id, module_id) REFERENCES platform_modules(project_id, system_id, module_id)
 );
 
 CREATE TABLE IF NOT EXISTS platform_evidence (
@@ -232,6 +234,7 @@ CREATE TABLE IF NOT EXISTS platform_audit_events (
 
 CREATE INDEX IF NOT EXISTS idx_platform_projects_workspace ON platform_projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_platform_systems_project ON platform_systems(project_id);
+CREATE INDEX IF NOT EXISTS idx_platform_modules_project_system ON platform_modules(project_id, system_id);
 CREATE INDEX IF NOT EXISTS idx_platform_jobs_queue ON platform_jobs(status, priority, queued_at);
 CREATE INDEX IF NOT EXISTS idx_platform_jobs_lease ON platform_jobs(status, lease_expires_at);
 CREATE INDEX IF NOT EXISTS idx_platform_job_events_job ON platform_job_events(job_id, created_at);
