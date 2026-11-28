@@ -212,7 +212,7 @@ class PlatformRepository:
             raise PlatformValidationError("A supported locator and observation evidence are required.")
         mapping_id = str(uuid.uuid4())
         with self.connection_factory() as conn:
-            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            _authorize(conn, project_id, actor_id, TEST_REVIEW if verified else TEST_DESIGN)
             if not conn.execute(
                 "SELECT 1 FROM platform_application_profiles WHERE project_id=%s AND profile_version_id=%s AND status='DRAFT'",
                 (project_id, profile_version_id)
