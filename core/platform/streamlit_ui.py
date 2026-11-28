@@ -87,6 +87,8 @@ def _render_bootstrap(repo: PlatformRepository, actor: str, legacy_project: dict
 
 def _render_topology(repo: PlatformRepository, project_id: str, actor: str,
                      topology: dict[str, Any]) -> None:
+    systems = topology.get("systems") or []
+    environments = topology.get("environments") or []
     st.subheader("Đăng ký hệ thống và phân hệ")
     st.caption("Mỗi System/Module được định danh trong phạm vi Project. Không khai báo mật khẩu hoặc token tại đây.")
     with st.form("platform_register_system"):
