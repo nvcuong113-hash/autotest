@@ -405,3 +405,24 @@ def test_message_adapter_uses_registered_reader_and_validates_event():
     result = asyncio.run(adapter.execute(step, {}))
     assert result.status == ExecutionStatus.PASSED
     assert result.outputs["correlation_id_present"] is True
+
+
+def test_job_queue_requires_workflow_id_and_version_as_a_pair():
+    import pytest
+    from core.platform.job_queue import PostgresJobQueue
+    queue = PostgresJobQueue(lambda: (_ for _ in ()).throw(AssertionError("DB must not be opened")))
+    with pytest.raises(ValueError):
+        queue.enqueue(
+            job_id="job-1", project_id="p1", environment_id="sit",
+            payload={}, workflow_id="wf-1", workflow_version=None,
+        )
+    with pytest.raises(ValueError):
+        queue.enqueue(
+            job_id="job-2", project_id="p1", environment_id="sit",
+            payload={}, workflow_id=None, workflow_version=2,
+        )
+    with pytest.raises(ValueError):
+        queue.enqueue(
+            job_id="job-3", project_id="p1", environment_id="sit",
+            payload={}, workflow_id="wf-1", workflow_version=0,
+        )
