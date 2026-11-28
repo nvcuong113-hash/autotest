@@ -17,7 +17,8 @@ class APIConnection:
     secret_header: str = "Authorization"
     secret_prefix: str = "Bearer "
 
-_SENSITIVE_KEYS = {"password", "passwd", "token", "access_token", "refresh_token", "secret", "client_secret", "authorization", "api_key"}
+_SENSITIVE_MARKERS = ("password", "passwd", "token", "secret", "authorization", "api_key", "apikey", "cookie")
+_AUTH_HEADER_MARKERS = ("authorization", "proxy-authorization", "cookie", "host", "connection", "api-key", "apikey", "token", "secret")
 
 def _json_path(value: Any, path: str) -> Any:
     current = value
@@ -29,7 +30,7 @@ def _json_path(value: Any, path: str) -> Any:
 
 def _redact(value: Any) -> Any:
     if isinstance(value, dict):
-        return {key: ("[REDACTED]" if str(key).lower() in _SENSITIVE_KEYS else _redact(child)) for key, child in value.items()}
+        return {key: ("[REDACTED]" if any(marker in str(key).lower() for marker in _SENSITIVE_MARKERS) else _redact(child)) for key, child in value.items()}
     if isinstance(value, list):
         return [_redact(child) for child in value]
     return value
@@ -77,13 +78,12 @@ class RestAPIAdapter:
             return StepResult(step.step_id, ExecutionStatus.BLOCKED, message="Write API execution is disabled for this job.")
         try:
             url = self.build_url(connection, str(inputs.get("path") or ""), inputs.get("query"))
-            forbidden_headers = {"authorization", "proxy-authorization", "cookie", "host", "connection"}
-            if any(str(key).lower() in forbidden_headers for key in connection.default_headers):
+            if any(any(marker in str(key).lower() for marker in _AUTH_HEADER_MARKERS) for key in connection.default_headers):
                 raise PlatformValidationError("Authentication/transport headers must be injected through secret_ref, not default_headers.")
             supplied_headers = inputs.get("headers") or {}
             if not isinstance(supplied_headers, dict):
                 raise PlatformValidationError("API headers must be an object.")
-            if any(str(key).lower() in forbidden_headers for key in supplied_headers):
+            if any(any(marker in str(key).lower() for marker in _AUTH_HEADER_MARKERS) for key in supplied_headers):
                 raise PlatformValidationError("Workflow cannot override authentication or transport headers.")
             headers = dict(connection.default_headers)
             headers.update({str(k): str(v) for k, v in supplied_headers.items()})
@@ -135,7 +135,7 @@ class RestAPIAdapter:
         selected_outputs = {}
         for path in inputs.get("output_paths") or []:
             leaf = str(path).split(".")[-1].lower()
-            if leaf in _SENSITIVE_KEYS:
+            if any(marker in leaf for marker in _SENSITIVE_MARKERS):
                 continue
             try:
                 selected_outputs[str(path)] = _json_path(response_body, str(path))
