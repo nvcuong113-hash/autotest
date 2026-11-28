@@ -289,6 +289,7 @@ def test_workflow_job_handler_connects_postgres_job_to_engine_and_records_events
     )
     job = {
         "job_id": "job-e2e",
+        "project_id": "p1",
         "payload": {
             "workflow": {
                 "workflow_id": "w1", "project_id": "p1", "name": "CCM smoke",
@@ -336,6 +337,7 @@ def test_workflow_job_handler_closes_async_adapter_runtime():
     )
     result = asyncio.run(handler({
         "job_id": "job-runtime",
+        "project_id": "p-runtime",
         "payload": {"workflow": {
             "workflow_id": "w", "project_id": "p", "name": "Lifecycle",
             "steps": [{"step_id": "s", "system_id": "erp", "module_id": "sales",
