@@ -8,8 +8,9 @@ from core.platform.contracts import PlatformValidationError, WorkflowSpec
 from core.platform.workflow_engine import validate_workflow
 
 PROJECT_ADMIN = {"PROJECT_ADMIN", "OWNER", "ADMIN"}
-TEST_DESIGN = {"PROJECT_ADMIN", "TEST_LEAD", "OWNER", "ADMIN"}
-EXECUTE = TEST_DESIGN | {"TESTER"}
+TEST_REVIEW = {"PROJECT_ADMIN", "TEST_LEAD", "OWNER", "ADMIN"}
+TEST_DESIGN = TEST_REVIEW | {"TESTER"}
+EXECUTE = TEST_DESIGN
 
 def _authorize(conn: Any, project_id: str, actor_id: str, roles: set[str]) -> str:
     row = conn.execute(
@@ -252,7 +253,7 @@ class PlatformRepository:
     def approve_profile(self, project_id: str, actor_id: str,
                        profile_version_id: str) -> None:
         with self.connection_factory() as conn:
-            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            _authorize(conn, project_id, actor_id, TEST_REVIEW)
             profile = conn.execute(
                 "SELECT 1 FROM platform_application_profiles WHERE project_id=%s AND profile_version_id=%s AND status='DRAFT'",
                 (project_id, profile_version_id)
@@ -289,7 +290,7 @@ class PlatformRepository:
     def approve_workflow(self, project_id: str, actor_id: str, workflow_id: str,
                          version: int = 1) -> None:
         with self.connection_factory() as conn:
-            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            _authorize(conn, project_id, actor_id, TEST_REVIEW)
             row = conn.execute(
                 "SELECT definition FROM platform_workflows WHERE project_id=%s AND workflow_id=%s AND version=%s AND status='DRAFT'",
                 (project_id, workflow_id, version)
@@ -413,7 +414,7 @@ class PlatformRepository:
 
     def approve_requirement(self, project_id: str, actor_id: str, requirement_id: str) -> None:
         with self.connection_factory() as conn:
-            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            _authorize(conn, project_id, actor_id, TEST_REVIEW)
             row = conn.execute(
                 """
                 UPDATE platform_requirements SET status='APPROVED'
