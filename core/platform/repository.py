@@ -516,12 +516,13 @@ class PlatformRepository:
             conn.execute(
                 """
                 INSERT INTO platform_scenarios(
-                    scenario_id,project_id,name,objective,scenario_type,version
-                ) VALUES (%s,%s,%s,%s,%s,%s)
+                    scenario_id,project_id,name,objective,scenario_type,version,definition
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb)
                 """,
                 (scenario_id, project_id, str(scenario.get("title") or scenario.get("name") or ""),
                  str(scenario.get("objective") or ""), str(scenario.get("scenario_type") or "functional"),
-                 int(scenario.get("version", 1))),
+                 int(scenario.get("version", 1)),
+                 json.dumps(scenario, ensure_ascii=False)),
             )
             for requirement_id in requirement_ids:
                 conn.execute(
@@ -849,4 +850,57 @@ class PlatformRepository:
                 FROM platform_defects WHERE project_id=%s
                 ORDER BY created_at DESC LIMIT 500
                 """,(project_id,)
+            ).fetchall())
+
+
+    def list_platform_requirements(self, project_id: str, actor_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            return list(conn.execute(
+                """
+                SELECT requirement_id,requirement_key AS req_key,title,description,actor,
+                       business_rules,acceptance_criteria,version,status,source_ref,evidence
+                FROM platform_requirements WHERE project_id=%s
+                ORDER BY requirement_key,version DESC
+                """,(project_id,)
+            ).fetchall())
+
+    def list_platform_scenarios(self, project_id: str, actor_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            return list(conn.execute(
+                """
+                SELECT scenario_id,name,objective,scenario_type,version,definition,created_at
+                FROM platform_scenarios WHERE project_id=%s ORDER BY created_at DESC
+                """,(project_id,)
+            ).fetchall())
+
+    def list_profile_versions(self, project_id: str, actor_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            return list(conn.execute(
+                """
+                SELECT p.profile_version_id,p.system_id,p.profile_id,p.version,p.status,
+                       p.created_at,p.approved_at,
+                       (SELECT COUNT(*) FROM platform_profile_pages pg
+                        WHERE pg.profile_version_id=p.profile_version_id) AS page_count,
+                       (SELECT COUNT(*) FROM platform_semantic_targets t
+                        WHERE t.profile_version_id=p.profile_version_id AND t.verified=TRUE) AS verified_target_count
+                FROM platform_application_profiles p
+                WHERE p.project_id=%s ORDER BY p.system_id,p.version DESC
+                """,(project_id,)
+            ).fetchall())
+
+    def list_profile_pages(self, project_id: str, actor_id: str,
+                           profile_version_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            if not conn.execute(
+                "SELECT 1 FROM platform_application_profiles WHERE project_id=%s AND profile_version_id=%s",
+                (project_id,profile_version_id)
+            ).fetchone():
+                raise PlatformValidationError("Profile version does not belong to this project.")
+            return list(conn.execute(
+                "SELECT page_id,route,name,evidence FROM platform_profile_pages WHERE profile_version_id=%s ORDER BY page_id",
+                (profile_version_id,)
             ).fetchall())
