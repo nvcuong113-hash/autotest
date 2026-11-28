@@ -1,8 +1,12 @@
 from __future__ import annotations
 import asyncio
 import inspect
+import json
 import threading
 from typing import Any, Callable
+from core.platform.contracts import ExecutionStatus, WorkflowSpec
+from core.platform.registry import validate_topology
+from core.platform.workflow_engine import WorkflowEngine
 
 class QueueWorker:
     """One-job worker for the durable platform queue.
@@ -72,3 +76,76 @@ class QueueWorker:
             handled = self.run_once()
             if not handled:
                 stop_event.wait(self.poll_seconds)
+
+
+class _QueueObserver:
+    def __init__(self, queue: Any, job_id: str):
+        self.queue, self.job_id = queue, job_id
+
+    def on_event(self, event: dict[str, Any]) -> None:
+        event_type = str(event.get("event") or "WORKFLOW_EVENT")
+        detail = {key: value for key, value in event.items() if key != "event"}
+        self.queue.record_event(self.job_id, event_type.upper(), detail)
+
+
+class WorkflowJobHandler:
+    """Connect a claimed durable job to the multi-system workflow engine.
+
+    adapter_factory(job, topology) must build environment-scoped UI/API/DB adapters.
+    topology_loader(job) must load the project's registered systems and the selected
+    environment endpoints. Both are injected so secrets and tenant access stay in the
+    application service layer, not in the AI-generated workflow.
+    """
+    def __init__(self, queue: Any, topology_loader: Callable[[dict[str, Any]], dict[str, Any]],
+                 adapter_factory: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]):
+        self.queue = queue
+        self.topology_loader = topology_loader
+        self.adapter_factory = adapter_factory
+
+    async def __call__(self, job: dict[str, Any]) -> dict[str, Any]:
+        raw_payload = job.get("payload") or {}
+        payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+        if not isinstance(payload, dict) or not isinstance(payload.get("workflow"), dict):
+            raise ValueError("Job payload must contain a workflow definition.")
+        topology = self.topology_loader(job)
+        validate_topology(topology)
+        workflow = WorkflowSpec.from_dict(payload["workflow"])
+        adapters = self.adapter_factory(job, topology)
+        engine = WorkflowEngine(
+            adapters,
+            observer=_QueueObserver(self.queue, str(job["job_id"])),
+        )
+        modules = {
+            system["system_id"]: {module["module_id"] for module in system.get("modules", [])}
+            for system in topology["systems"]
+        }
+        result = await engine.run(
+            workflow,
+            initial_context=payload.get("context") or {},
+            known_systems=set(modules),
+            known_modules=modules,
+        )
+        counts = {
+            status.value.lower(): sum(item.status == status for item in result.step_results.values())
+            for status in (ExecutionStatus.PASSED, ExecutionStatus.FAILED,
+                           ExecutionStatus.BLOCKED, ExecutionStatus.SKIPPED)
+        }
+        summary = {
+            "workflow_id": workflow.workflow_id,
+            "workflow_status": result.status.value,
+            "step_count": len(result.step_results),
+            "step_status_counts": counts,
+            "steps": {
+                key: {
+                    "status": item.status.value,
+                    "attempts": item.attempts,
+                    "duration_ms": item.duration_ms,
+                    "message": item.message[:300],
+                }
+                for key, item in result.step_results.items()
+            },
+        }
+        return {
+            "status": "PASSED" if result.status == ExecutionStatus.PASSED else "FAILED",
+            "summary": summary,
+        }
