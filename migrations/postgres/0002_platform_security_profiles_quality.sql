@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS platform_semantic_targets (
     UNIQUE (profile_version_id, page_id, target_id, version),
     FOREIGN KEY (project_id, profile_version_id) REFERENCES platform_application_profiles(project_id, profile_version_id),
     FOREIGN KEY (project_id, system_id) REFERENCES platform_systems(project_id, system_id),
-    FOREIGN KEY (system_id, module_id) REFERENCES platform_modules(system_id, module_id),
+    FOREIGN KEY (project_id, system_id, module_id) REFERENCES platform_modules(project_id, system_id, module_id),
     FOREIGN KEY (profile_version_id, page_id) REFERENCES platform_profile_pages(profile_version_id, page_id)
 );
 
