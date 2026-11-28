@@ -98,7 +98,7 @@ if __name__ == "__main__":
         versions={str(row["version"]) for row in conn.execute(
             "SELECT version FROM platform_schema_migrations"
         ).fetchall()}
-    required={"0001_multi_system_platform","0002_platform_security_profiles_quality"}
+    required={"0001_multi_system_platform","0002_platform_security_profiles_quality","0003_platform_scenario_definition"}
     if not required.issubset(versions):
         raise RuntimeError("Platform schema migrations are not fully applied.")
     signal.signal(signal.SIGTERM,_shutdown)
