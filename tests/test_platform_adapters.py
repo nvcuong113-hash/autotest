@@ -298,3 +298,41 @@ def test_workflow_job_handler_connects_postgres_job_to_engine_and_records_events
     assert result["status"] == "PASSED"
     assert result["summary"]["step_status_counts"]["passed"] == 1
     assert any(event[1] == "WORKFLOW_FINISHED" for event in queue.events)
+
+
+def test_workflow_job_handler_closes_async_adapter_runtime():
+    import asyncio
+    from core.platform.contracts import ExecutionStatus, StepResult
+    from core.platform.worker import AdapterRuntime, WorkflowJobHandler
+
+    class Queue:
+        def record_event(self, job_id, event_type, detail): pass
+    class Adapter:
+        async def execute(self, step, context):
+            return StepResult(step.step_id, ExecutionStatus.PASSED)
+    closed = {"value": False}
+    async def close():
+        closed["value"] = True
+    async def factory(job, topology):
+        await asyncio.sleep(0)
+        return AdapterRuntime({"api": Adapter()}, close=close)
+    handler = WorkflowJobHandler(
+        Queue(),
+        topology_loader=lambda job: {
+            "systems": [{"system_id": "erp", "modules": [{"module_id": "sales"}]}],
+            "environments": [{"environment_id": "sit", "systems": {
+                "erp": {"base_url": "https://erp.example.test"}
+            }}],
+        },
+        adapter_factory=factory,
+    )
+    result = asyncio.run(handler({
+        "job_id": "job-runtime",
+        "payload": {"workflow": {
+            "workflow_id": "w", "project_id": "p", "name": "Lifecycle",
+            "steps": [{"step_id": "s", "system_id": "erp", "module_id": "sales",
+                       "adapter": "api", "action": "get"}],
+        }},
+    }))
+    assert result["status"] == "PASSED"
+    assert closed["value"] is True
