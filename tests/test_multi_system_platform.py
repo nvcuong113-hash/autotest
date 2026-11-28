@@ -253,3 +253,9 @@ def test_scenario_designer_rejects_unknown_system_module_reference(monkeypatch):
                  "bank": {"base_url": "https://bank.example.test"}
              }}]},
         )
+
+
+def test_synthetic_reference_field_requires_source():
+    from core.platform.test_data import generate_test_data
+    with pytest.raises(PlatformValidationError):
+        generate_test_data([{"name": "missing_ref", "type": "reference"}], "seed")
