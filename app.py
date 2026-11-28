@@ -36,6 +36,7 @@ try:
     from core.srs_parser import parse_srs
     from core.test_generator import generate_cases, validate_steps_json
     from core.suite_catalog import import_guarantee_suite, load_guarantee_suite
+    from core.platform.streamlit_ui import render_platform_ui
 
     print("[AUTOTEST_BOOT] imports completed", flush=True)
     init_db()
@@ -186,8 +187,8 @@ for col, (label, value) in zip(metric_cols, metric_items):
             unsafe_allow_html=True,
         )
 
-tab_srs, tab_cases, tab_mapping, tab_run, tab_report = st.tabs(
-    ["📄 Tài liệu & Yêu cầu", "🧩 Bộ Test Case", "🧭 Mapping & Coverage", "▶ Thực thi", "📊 Báo cáo"])
+tab_srs, tab_cases, tab_mapping, tab_run, tab_report, tab_platform = st.tabs(
+    ["📄 Tài liệu & Yêu cầu", "🧩 Bộ Test Case", "🧭 Mapping & Coverage", "▶ Thực thi", "📊 Báo cáo", "🌐 Multi-system E2E"])
 
 with tab_srs:
     st.subheader("Nhập tài liệu SRS")
@@ -1309,5 +1310,8 @@ with tab_report:
         st.download_button("Tải danh sách Test Case (JSON)",
             df_cases.to_json(orient="records", force_ascii=False, indent=2).encode("utf-8"),
             file_name=f"autotest-cases-{pid}.json", mime="application/json")
+
+with tab_platform:
+    render_platform_ui(project)
 
 st.caption("AutoTest MVP · Rà soát yêu cầu và Test Case trước khi sử dụng kết quả kiểm thử.")
