@@ -412,7 +412,7 @@ class PlatformRepository:
                 }
         return queue.enqueue(
             job_id=str(uuid.uuid4()), project_id=project_id, environment_id=environment_id,
-            workflow_id=workflow_id,
+            workflow_id=workflow_id, workflow_version=version,
             payload={
                 "workflow": definition,
                 "context": context or {},
