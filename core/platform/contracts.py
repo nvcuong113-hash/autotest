@@ -112,6 +112,25 @@ class WorkflowSpec:
             version=int(data.get("version", 1)),
         )
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "workflow_id": self.workflow_id,
+            "project_id": self.project_id,
+            "name": self.name,
+            "steps": [
+                {
+                    **step.__dict__,
+                    "depends_on": list(step.depends_on),
+                    "assertions": list(step.assertions),
+                }
+                for step in self.steps
+            ],
+            "system_ids": list(self.system_ids),
+            "fail_fast": self.fail_fast,
+            "max_concurrency": self.max_concurrency,
+            "version": self.version,
+        }
+
 @dataclass
 class StepResult:
     step_id: str
