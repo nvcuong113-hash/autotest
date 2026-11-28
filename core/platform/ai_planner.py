@@ -11,6 +11,7 @@ WORKFLOW_SCHEMA = {
     "properties": {
         "workflow_id": {"type": "string"}, "project_id": {"type": "string"},
         "name": {"type": "string"}, "system_ids": {"type": "array", "items": {"type": "string"}},
+        "profile_versions": {"type": "object", "additionalProperties": {"type": "string"}},
         "max_concurrency": {"type": "integer"}, "fail_fast": {"type": "boolean"},
         "steps": {"type": "array", "items": {"type": "object", "properties": {
             "step_id": {"type": "string"}, "system_id": {"type": "string"},
@@ -36,6 +37,7 @@ def draft_workflow(request: str, topology: dict[str, Any],
         "system_id": item["system_id"],
         "name": item.get("name", ""),
         "modules": item.get("modules", []),
+        "approved_profile_version_id": item.get("approved_profile_version_id", ""),
     } for item in topology["systems"]]
     prompt = {
         "task": "Design a draft dependency-aware cross-system end-to-end test workflow.",
