@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable
 from urllib.parse import urlparse
@@ -21,6 +22,14 @@ class PlaywrightUIAdapter:
         self.base_urls = {key: value.rstrip("/") for key, value in base_urls.items()}
         self.allow_state_changes = bool(allow_state_changes)
         self.evidence_writer = evidence_writer
+        self._system_locks: dict[str, asyncio.Lock] = {}
+
+    async def execute(self, step: StepSpec, context: dict[str, Any]) -> StepResult:
+        # Each system owns one page/context. Serialize actions within that system
+        # even when independent DAG nodes run concurrently; different systems remain parallel.
+        lock = self._system_locks.setdefault(step.system_id, asyncio.Lock())
+        async with lock:
+            return await self._execute_serialized(step, context)
 
     async def _capture_failure(self, step: StepSpec, page: Any) -> list[dict[str, Any]]:
         if self.evidence_writer is None:
@@ -35,7 +44,7 @@ class PlaywrightUIAdapter:
         except Exception:
             return []
 
-    async def execute(self, step: StepSpec, context: dict[str, Any]) -> StepResult:
+    async def _execute_serialized(self, step: StepSpec, context: dict[str, Any]) -> StepResult:
         page = self.pages.get(step.system_id)
         profile = self.profiles.get(step.system_id)
         base_url = self.base_urls.get(step.system_id)
