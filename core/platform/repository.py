@@ -1,0 +1,258 @@
+from __future__ import annotations
+import json
+import uuid
+from typing import Any
+from urllib.parse import urlparse
+
+from core.platform.contracts import PlatformValidationError, WorkflowSpec
+from core.platform.workflow_engine import validate_workflow
+
+PROJECT_ADMIN = {"PROJECT_ADMIN", "OWNER", "ADMIN"}
+TEST_DESIGN = {"PROJECT_ADMIN", "TEST_LEAD", "OWNER", "ADMIN"}
+EXECUTE = TEST_DESIGN | {"TESTER"}
+
+def _authorize(conn: Any, project_id: str, actor_id: str, roles: set[str]) -> str:
+    row = conn.execute(
+        """
+        SELECT role FROM platform_project_memberships
+        WHERE project_id=%s AND user_id=%s
+        UNION ALL
+        SELECT wm.role FROM platform_projects p
+        JOIN platform_workspace_memberships wm ON wm.workspace_id=p.workspace_id
+        WHERE p.project_id=%s AND wm.user_id=%s
+        LIMIT 1
+        """, (project_id, actor_id, project_id, actor_id)
+    ).fetchone()
+    role = str(row["role"]) if row else ""
+    if role not in roles and not (role in {"OWNER", "ADMIN"} and "PROJECT_ADMIN" in roles):
+        raise PermissionError("User is not authorized for this project operation.")
+    return role
+
+def validate_environment_url(base_url: str, allowed_hosts: list[str]) -> str:
+    parsed = urlparse(str(base_url or "").strip())
+    if parsed.username or parsed.password or parsed.scheme not in {"https", "http"} or not parsed.hostname:
+        raise PlatformValidationError("Invalid environment URL or embedded credentials.")
+    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1"}:
+        raise PlatformValidationError("Remote environments must use HTTPS.")
+    if parsed.hostname not in set(allowed_hosts or []):
+        raise PlatformValidationError("Environment host is not explicitly allowlisted.")
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+class PlatformRepository:
+    """Project-scoped PostgreSQL operations; caller must authenticate actor_id."""
+    def __init__(self, connection_factory):
+        self.connection_factory = connection_factory
+
+    def register_system(self, project_id: str, actor_id: str, system_id: str,
+                        name: str, modules: list[dict[str, str]], system_type: str = "WEB") -> None:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            conn.execute(
+                "INSERT INTO platform_systems(system_id,project_id,name,system_type) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT(system_id) DO UPDATE SET name=EXCLUDED.name,system_type=EXCLUDED.system_type",
+                (system_id, project_id, name, system_type.upper()),
+            )
+            for module in modules:
+                module_id = str(module.get("module_id") or "").strip()
+                if not module_id:
+                    raise ValueError("Every module requires module_id.")
+                conn.execute(
+                    "INSERT INTO platform_modules(system_id,module_id,name,description) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT(system_id,module_id) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description",
+                    (system_id, module_id, str(module.get("name") or module_id),
+                     str(module.get("description") or "")),
+                )
+
+    def register_environment(self, project_id: str, actor_id: str,
+                             environment_id: str, name: str, environment_type: str) -> None:
+        kind = environment_type.upper()
+        if kind not in {"DEV", "SIT", "UAT", "STAGING"}:
+            raise PermissionError("Production and unknown environments cannot be enabled by this operation.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            conn.execute(
+                "INSERT INTO platform_environments(environment_id,project_id,name,environment_type) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT(project_id,environment_id) DO UPDATE SET name=EXCLUDED.name,environment_type=EXCLUDED.environment_type",
+                (environment_id, project_id, name, kind),
+            )
+
+    def configure_connection(self, project_id: str, actor_id: str,
+                             environment_id: str, system_id: str, base_url: str,
+                             allowed_hosts: list[str], secret_ref: str = "",
+                             settings: dict[str, Any] | None = None) -> None:
+        safe_url = validate_environment_url(base_url, allowed_hosts)
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            if secret_ref and not conn.execute(
+                "SELECT 1 FROM platform_secret_references WHERE project_id=%s AND secret_ref=%s",
+                (project_id, secret_ref)
+            ).fetchone():
+                raise PlatformValidationError("Secret reference is not registered in this project.")
+            conn.execute(
+                """
+                INSERT INTO platform_system_connections
+                    (project_id,environment_id,system_id,base_url,secret_ref,allowed_hosts,settings)
+                VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)
+                ON CONFLICT(environment_id,system_id) DO UPDATE SET
+                    base_url=EXCLUDED.base_url,secret_ref=EXCLUDED.secret_ref,
+                    allowed_hosts=EXCLUDED.allowed_hosts,settings=EXCLUDED.settings
+                WHERE platform_system_connections.project_id=EXCLUDED.project_id
+                """,
+                (project_id, environment_id, system_id, safe_url, secret_ref or None,
+                 json.dumps(sorted(set(allowed_hosts))), json.dumps(settings or {})),
+            )
+
+    def register_secret_reference(self, project_id: str, actor_id: str,
+                                   secret_ref: str, provider: str, external_key: str) -> None:
+        allowed = {"render_env", "vault", "aws_secrets_manager", "gcp_secret_manager", "azure_key_vault"}
+        if provider not in allowed or not secret_ref.startswith("secret://") or not external_key.strip():
+            raise ValueError("Invalid secret provider, reference or external key.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, PROJECT_ADMIN)
+            conn.execute(
+                "INSERT INTO platform_secret_references(secret_ref,project_id,provider,external_key,created_by) VALUES (%s,%s,%s,%s,%s)",
+                (secret_ref, project_id, provider, external_key, actor_id),
+            )
+
+    def save_profile_draft(self, project_id: str, actor_id: str, system_id: str,
+                           profile_id: str, definition: dict[str, Any]) -> str:
+        profile_version_id = str(uuid.uuid4())
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            latest = conn.execute(
+                "SELECT COALESCE(MAX(version),0) AS version FROM platform_application_profiles WHERE project_id=%s AND profile_id=%s",
+                (project_id, profile_id)
+            ).fetchone()
+            version = int(latest["version"]) + 1
+            conn.execute(
+                """
+                INSERT INTO platform_application_profiles
+                    (profile_version_id,project_id,system_id,profile_id,version,status,definition,created_by)
+                VALUES (%s,%s,%s,%s,%s,'DRAFT',%s::jsonb,%s)
+                """,
+                (profile_version_id, project_id, system_id, profile_id, version,
+                 json.dumps(definition, ensure_ascii=False), actor_id),
+            )
+        return profile_version_id
+
+    def add_profile_page(self, project_id: str, actor_id: str, profile_version_id: str,
+                         page_id: str, route: str, name: str, evidence: dict[str, Any] | None = None) -> None:
+        if not route.startswith("/") or route.startswith("//"):
+            raise PlatformValidationError("Page route must be relative.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            if not conn.execute(
+                "SELECT 1 FROM platform_application_profiles WHERE project_id=%s AND profile_version_id=%s AND status='DRAFT'",
+                (project_id, profile_version_id)
+            ).fetchone():
+                raise PlatformValidationError("Only a draft profile in this project can be changed.")
+            conn.execute(
+                """
+                INSERT INTO platform_profile_pages(profile_version_id,page_id,route,name,evidence)
+                VALUES (%s,%s,%s,%s,%s::jsonb)
+                ON CONFLICT(profile_version_id,page_id) DO UPDATE SET
+                    route=EXCLUDED.route,name=EXCLUDED.name,evidence=EXCLUDED.evidence
+                """,
+                (profile_version_id, page_id, route, name, json.dumps(evidence or {})),
+            )
+
+    def save_semantic_target(self, project_id: str, actor_id: str, profile_version_id: str,
+                             system_id: str, module_id: str, page_id: str, target_id: str,
+                             strategy: str, value: str, evidence: dict[str, Any],
+                             verified: bool = False) -> str:
+        if strategy.lower() not in {"css", "role", "label", "placeholder", "text"} or not value.strip() or not evidence:
+            raise PlatformValidationError("A supported locator and observation evidence are required.")
+        mapping_id = str(uuid.uuid4())
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            if not conn.execute(
+                "SELECT 1 FROM platform_application_profiles WHERE project_id=%s AND profile_version_id=%s AND status='DRAFT'",
+                (project_id, profile_version_id)
+            ).fetchone():
+                raise PlatformValidationError("Mapping must belong to a draft profile in this project.")
+            conn.execute(
+                """
+                INSERT INTO platform_semantic_targets
+                    (mapping_id,project_id,profile_version_id,system_id,module_id,page_id,target_id,
+                     locator_strategy,locator_value,verified,evidence,created_by,verified_by,verified_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,
+                        CASE WHEN %s THEN NOW() ELSE NULL END)
+                """,
+                (mapping_id, project_id, profile_version_id, system_id, module_id, page_id, target_id,
+                 strategy.lower(), value, verified, json.dumps(evidence, ensure_ascii=False),
+                 actor_id, actor_id if verified else None, verified),
+            )
+        return mapping_id
+
+    def save_workflow_draft(self, project_id: str, actor_id: str,
+                            workflow: WorkflowSpec, known_modules: dict[str, set[str]]) -> None:
+        if workflow.project_id != project_id:
+            raise PlatformValidationError("Workflow project mismatch.")
+        validate_workflow(workflow, set(known_modules), known_modules)
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, EXECUTE)
+            conn.execute(
+                """
+                INSERT INTO platform_workflows(workflow_id,project_id,name,version,definition,status)
+                VALUES (%s,%s,%s,%s,%s::jsonb,'DRAFT')
+                ON CONFLICT(project_id,workflow_id,version) DO UPDATE SET
+                    name=EXCLUDED.name,definition=EXCLUDED.definition,status='DRAFT',updated_at=NOW()
+                """,
+                (workflow.workflow_id, project_id, workflow.name, workflow.version,
+                 json.dumps(workflow.to_dict(), ensure_ascii=False)),
+            )
+
+    def approve_workflow(self, project_id: str, actor_id: str, workflow_id: str,
+                         version: int = 1) -> None:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            row = conn.execute(
+                "SELECT definition FROM platform_workflows WHERE project_id=%s AND workflow_id=%s AND version=%s AND status='DRAFT'",
+                (project_id, workflow_id, version)
+            ).fetchone()
+            if not row:
+                raise PlatformValidationError("Draft workflow not found.")
+            definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+            workflow = WorkflowSpec.from_dict(definition)
+            for step in workflow.steps:
+                if step.adapter == "ui" and step.target:
+                    page_id = str(step.inputs.get("page_id") or step.inputs.get("page") or "")
+                    verified = conn.execute(
+                        """
+                        SELECT 1 FROM platform_semantic_targets t
+                        JOIN platform_application_profiles p ON p.profile_version_id=t.profile_version_id
+                        WHERE t.project_id=%s AND t.system_id=%s AND t.page_id=%s AND t.target_id=%s
+                          AND t.verified=TRUE AND p.status='APPROVED'
+                        LIMIT 1
+                        """,
+                        (project_id, step.system_id, page_id, step.target)
+                    ).fetchone()
+                    if not verified:
+                        raise PlatformValidationError(f"Unverified UI target: {step.system_id}.{page_id}.{step.target}.")
+            conn.execute(
+                "UPDATE platform_workflows SET status='APPROVED',updated_at=NOW() WHERE project_id=%s AND workflow_id=%s AND version=%s",
+                (project_id, workflow_id, version)
+            )
+
+    def enqueue_approved_workflow(self, project_id: str, actor_id: str, workflow_id: str,
+                                  version: int, environment_id: str, queue: Any,
+                                  context: dict[str, Any] | None = None,
+                                  idempotency_key: str | None = None, priority: int = 100) -> dict[str, Any]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, EXECUTE)
+            row = conn.execute(
+                "SELECT definition FROM platform_workflows WHERE project_id=%s AND workflow_id=%s AND version=%s AND status='APPROVED'",
+                (project_id, workflow_id, version)
+            ).fetchone()
+            environment = conn.execute(
+                "SELECT 1 FROM platform_environments WHERE project_id=%s AND environment_id=%s AND status='ACTIVE'",
+                (project_id, environment_id)
+            ).fetchone()
+            if not row or not environment:
+                raise PlatformValidationError("Approved workflow or active environment not found.")
+            definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+        return queue.enqueue(
+            job_id=str(uuid.uuid4()), project_id=project_id, environment_id=environment_id,
+            workflow_id=workflow_id, payload={"workflow": definition, "context": context or {}},
+            priority=priority, idempotency_key=idempotency_key, requested_by=actor_id,
+        )
