@@ -91,6 +91,7 @@ class WorkflowSpec:
     fail_fast: bool = False
     max_concurrency: int = 1
     version: int = 1
+    profile_versions: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "WorkflowSpec":
@@ -104,12 +105,20 @@ class WorkflowSpec:
         systems = tuple(dict.fromkeys(
             [str(x) for x in data.get("system_ids", [])] + [step.system_id for step in steps]
         ))
+        profile_versions = data.get("profile_versions") or {}
+        if not isinstance(profile_versions, dict):
+            raise PlatformValidationError("profile_versions must be an object keyed by system_id.")
+        if set(profile_versions) - set(systems):
+            raise PlatformValidationError("profile_versions contains a system not used by this workflow.")
+        if any(not str(value).strip() for value in profile_versions.values()):
+            raise PlatformValidationError("Every profile version reference must be non-empty.")
         return cls(
             workflow_id=str(data.get("workflow_id") or ""),
             project_id=str(data.get("project_id") or ""),
             name=str(data.get("name") or ""), steps=steps, system_ids=systems,
             fail_fast=bool(data.get("fail_fast", False)), max_concurrency=concurrency,
             version=int(data.get("version", 1)),
+            profile_versions={str(key): str(value) for key, value in profile_versions.items()},
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -129,6 +138,7 @@ class WorkflowSpec:
             "fail_fast": self.fail_fast,
             "max_concurrency": self.max_concurrency,
             "version": self.version,
+            "profile_versions": dict(self.profile_versions),
         }
 
 @dataclass
