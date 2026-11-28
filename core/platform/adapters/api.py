@@ -17,6 +17,23 @@ class APIConnection:
     secret_header: str = "Authorization"
     secret_prefix: str = "Bearer "
 
+_SENSITIVE_KEYS = {"password", "passwd", "token", "access_token", "refresh_token", "secret", "client_secret", "authorization", "api_key"}
+
+def _json_path(value: Any, path: str) -> Any:
+    current = value
+    for part in str(path).split("."):
+        if not isinstance(current, dict) or part not in current:
+            raise KeyError(path)
+        current = current[part]
+    return current
+
+def _redact(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: ("[REDACTED]" if str(key).lower() in _SENSITIVE_KEYS else _redact(child)) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_redact(child) for child in value]
+    return value
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, new_url):
         return None
@@ -91,10 +108,36 @@ class RestAPIAdapter:
         expected = inputs.get("expected_status", 200)
         allowed = expected if isinstance(expected, list) else [expected]
         passed = status_code in [int(code) for code in allowed]
+        assertion_failures = []
+        for assertion in step.assertions:
+            try:
+                actual = _json_path(response_body, str(assertion.get("path") or ""))
+            except (KeyError, TypeError):
+                assertion_failures.append(str(assertion.get("path") or "missing path"))
+                continue
+            if "equals" in assertion and actual != assertion["equals"]:
+                assertion_failures.append(str(assertion.get("path")) + " did not equal expected value")
+            if "contains" in assertion and str(assertion["contains"]) not in str(actual):
+                assertion_failures.append(str(assertion.get("path")) + " did not contain expected value")
+            if assertion.get("exists") is True and actual is None:
+                assertion_failures.append(str(assertion.get("path")) + " was null")
+        passed = passed and not assertion_failures
+        selected_outputs = {}
+        for path in inputs.get("output_paths") or []:
+            leaf = str(path).split(".")[-1].lower()
+            if leaf in _SENSITIVE_KEYS:
+                continue
+            try:
+                selected_outputs[str(path)] = _json_path(response_body, str(path))
+            except (KeyError, TypeError):
+                continue
         return StepResult(
             step.step_id, ExecutionStatus.PASSED if passed else ExecutionStatus.FAILED,
-            outputs={"status_code": status_code, "body": response_body},
+            outputs={"status_code": status_code, "values": _redact(selected_outputs)},
             evidence=[{"type": "api_exchange", "method": method, "path": urlparse(url).path, "status_code": status_code}],
-            message="" if passed else f"Expected HTTP {allowed}, received {status_code}.",
+            message="" if passed else (
+                f"Expected HTTP {allowed}, received {status_code}."
+                + (" Assertion failure: " + "; ".join(assertion_failures) if assertion_failures else "")
+            ),
             retryable=status_code in {429, 502, 503, 504},
         )
