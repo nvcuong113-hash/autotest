@@ -266,9 +266,13 @@ def test_workflow_job_handler_connects_postgres_job_to_engine_and_records_events
     from core.platform.contracts import ExecutionStatus, StepResult
     from core.platform.worker import WorkflowJobHandler
     class Queue:
-        def __init__(self): self.events = []
+        def __init__(self): self.events = []; self.steps = []
         def record_event(self, job_id, event_type, detail):
             self.events.append((job_id, event_type, detail))
+        def start_step_execution(self, job_id, project_id, event):
+            self.steps.append(("START", job_id, project_id, event["step_id"]))
+        def finish_step_execution(self, job_id, project_id, event):
+            self.steps.append((event["status"], job_id, project_id, event["step_id"]))
     class Adapter:
         async def execute(self, step, context):
             return StepResult(step.step_id, ExecutionStatus.PASSED, outputs={"result": "OK"})
@@ -298,6 +302,8 @@ def test_workflow_job_handler_connects_postgres_job_to_engine_and_records_events
     assert result["status"] == "PASSED"
     assert result["summary"]["step_status_counts"]["passed"] == 1
     assert any(event[1] == "WORKFLOW_FINISHED" for event in queue.events)
+    assert ("START", "job-e2e", "p1", "read") in queue.steps
+    assert ("PASSED", "job-e2e", "p1", "read") in queue.steps
 
 
 def test_workflow_job_handler_closes_async_adapter_runtime():
@@ -307,6 +313,8 @@ def test_workflow_job_handler_closes_async_adapter_runtime():
 
     class Queue:
         def record_event(self, job_id, event_type, detail): pass
+        def start_step_execution(self, job_id, project_id, event): pass
+        def finish_step_execution(self, job_id, project_id, event): pass
     class Adapter:
         async def execute(self, step, context):
             return StepResult(step.step_id, ExecutionStatus.PASSED)
