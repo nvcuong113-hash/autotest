@@ -107,3 +107,21 @@ Placeholders: BASE_URL, USERNAME and PASSWORD. Explicit navigation is restricted
 - Selectors must be verified against the target DOM.
 - MVP execution is synchronous in the Streamlit process. Use an isolated worker and a production database for concurrent team-scale usage.
 - Avoid destructive cases and production data without an approved plan and backups.
+
+## Multi-System E2E Platform (foundation branch)
+
+The feat/multi-system-e2e-platform branch introduces the next platform architecture without replacing the current OAP Meta pilot:
+
+- Multi-system, module and environment topology contracts.
+- Requirement coverage and AI-generated, traceable scenario drafts.
+- Synthetic deterministic test-data generation.
+- Cross-system workflow DAG with dependencies, conditions, bounded concurrency and explicit step-output handoff.
+- UI adapter backed by the existing verified semantic locator registry.
+- REST API adapter with host allowlist, redirect blocking, response assertions and secret references.
+- Read-only database adapter with approved query catalog, statement timeout and explicit output-column projection.
+- PostgreSQL job queue, worker leases, heartbeat, workflow worker and execution events.
+- Additive PostgreSQL schema and an explicit opt-in migration runner.
+
+Read docs/MULTI_SYSTEM_PLATFORM.md, docs/IMPLEMENTATION_BACKLOG.md, and docs/PLATFORM_RELEASE_NOTES.md.
+
+Important: these are platform foundations under integration. The current Streamlit screens and live Render deployment are not switched to this branch. The migration is not run automatically. Do not enable state-changing API/UI steps until the selected non-production environment, credentials, test data and test plan have been reviewed.
