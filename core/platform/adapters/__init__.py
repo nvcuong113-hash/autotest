@@ -5,5 +5,7 @@ Adapters are instantiated per job with an explicit system and environment contex
 from core.platform.adapters.api import RestAPIAdapter
 from core.platform.adapters.database import ReadOnlyDatabaseAdapter
 from core.platform.adapters.ui import AsyncPlaywrightSessions, PlaywrightUIAdapter
+from core.platform.adapters.reconciliation import ReconciliationAdapter
+from core.platform.adapters.message import MessageEventAdapter
 
-__all__ = ["RestAPIAdapter", "ReadOnlyDatabaseAdapter", "PlaywrightUIAdapter", "AsyncPlaywrightSessions"]
+__all__ = ["RestAPIAdapter", "ReadOnlyDatabaseAdapter", "PlaywrightUIAdapter", "AsyncPlaywrightSessions", "ReconciliationAdapter", "MessageEventAdapter"]
