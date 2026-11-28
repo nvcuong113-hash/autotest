@@ -18,7 +18,7 @@ services:
   - type: web
     name: oap-autotest-platform-worker
     runtime: docker
-    plan: starter
+    plan: free
     region: singapore
     branch: feat/multi-system-e2e-platform
     dockerfilePath: ./Dockerfile.platform-worker
