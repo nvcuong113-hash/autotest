@@ -121,18 +121,18 @@ class PlatformRepository:
         with self.connection_factory() as conn:
             _authorize(conn, project_id, actor_id, TEST_DESIGN)
             conn.execute(
-                "INSERT INTO platform_systems(system_id,project_id,name,system_type) VALUES (%s,%s,%s,%s) "
-                "ON CONFLICT(system_id) DO UPDATE SET name=EXCLUDED.name,system_type=EXCLUDED.system_type",
-                (system_id, project_id, name, system_type.upper()),
+                "INSERT INTO platform_systems(project_id,system_id,name,system_type) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT(project_id,system_id) DO UPDATE SET name=EXCLUDED.name,system_type=EXCLUDED.system_type",
+                (project_id, system_id, name, system_type.upper()),
             )
             for module in modules:
                 module_id = str(module.get("module_id") or "").strip()
                 if not module_id:
                     raise ValueError("Every module requires module_id.")
                 conn.execute(
-                    "INSERT INTO platform_modules(system_id,module_id,name,description) VALUES (%s,%s,%s,%s) "
-                    "ON CONFLICT(system_id,module_id) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description",
-                    (system_id, module_id, str(module.get("name") or module_id),
+                    "INSERT INTO platform_modules(project_id,system_id,module_id,name,description) VALUES (%s,%s,%s,%s,%s) "
+                    "ON CONFLICT(project_id,system_id,module_id) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description",
+                    (project_id, system_id, module_id, str(module.get("name") or module_id),
                      str(module.get("description") or "")),
                 )
 
@@ -167,7 +167,7 @@ class PlatformRepository:
                 INSERT INTO platform_system_connections
                     (project_id,environment_id,system_id,base_url,secret_ref,allowed_hosts,settings)
                 VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)
-                ON CONFLICT(environment_id,system_id) DO UPDATE SET
+                ON CONFLICT(project_id,environment_id,system_id) DO UPDATE SET
                     base_url=EXCLUDED.base_url,secret_ref=EXCLUDED.secret_ref,
                     allowed_hosts=EXCLUDED.allowed_hosts,settings=EXCLUDED.settings
                 WHERE platform_system_connections.project_id=EXCLUDED.project_id
