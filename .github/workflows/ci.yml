@@ -14,5 +14,5 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt -r requirements-runner.txt
-      - run: python -m compileall -q app.py runner_service.py core tests
+      - run: python -m compileall -q app.py runner_service.py platform_worker_service.py core scripts tests
       - run: pytest -q
