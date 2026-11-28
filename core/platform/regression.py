@@ -118,8 +118,7 @@ def select_regression_cases(change: dict[str, Any],
                 "priority": str(case.get("priority") or "MEDIUM"),
                 "reasons": sorted(set(reasons)),
             })
-            reasons_by_case[case_id].extend(reasons)
-        elif not req_ids and not scenario_id and not systems and not modules and not target_refs:
+        elif not req_ids and not scenario_id and not systems and not modules and not target_refs and not page_refs and not api_refs and not data_refs:
             untraceable.append(case_id)
 
     selected.sort(key=lambda item: (
