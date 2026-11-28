@@ -132,8 +132,7 @@ CREATE TABLE IF NOT EXISTS platform_workflows (
     status TEXT NOT NULL DEFAULT 'DRAFT',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (project_id, workflow_id, version),
-    UNIQUE (project_id, workflow_id)
+    UNIQUE (project_id, workflow_id, version)
 );
 
 CREATE TABLE IF NOT EXISTS platform_test_plans (
@@ -153,6 +152,7 @@ CREATE TABLE IF NOT EXISTS platform_jobs (
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
     plan_id TEXT,
     workflow_id TEXT,
+    workflow_version INTEGER,
     environment_id TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'QUEUED',
     priority INTEGER NOT NULL DEFAULT 100,
@@ -171,7 +171,8 @@ CREATE TABLE IF NOT EXISTS platform_jobs (
     UNIQUE (project_id, idempotency_key),
     UNIQUE (job_id, project_id),
     FOREIGN KEY (project_id, plan_id) REFERENCES platform_test_plans(project_id, plan_id),
-    FOREIGN KEY (project_id, workflow_id) REFERENCES platform_workflows(project_id, workflow_id),
+    FOREIGN KEY (project_id, workflow_id, workflow_version)
+        REFERENCES platform_workflows(project_id, workflow_id, version),
     FOREIGN KEY (project_id, environment_id) REFERENCES platform_environments(project_id, environment_id)
 );
 
