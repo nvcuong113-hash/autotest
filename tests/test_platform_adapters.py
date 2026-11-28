@@ -258,3 +258,43 @@ def test_api_adapter_blocks_auth_and_host_header_overrides():
     result = asyncio.run(adapter.execute(step, {}))
     assert result.status == ExecutionStatus.BLOCKED
     assert "override" in result.message
+
+
+def test_workflow_job_handler_connects_postgres_job_to_engine_and_records_events():
+    import asyncio
+    import json
+    from core.platform.contracts import ExecutionStatus, StepResult
+    from core.platform.worker import WorkflowJobHandler
+    class Queue:
+        def __init__(self): self.events = []
+        def record_event(self, job_id, event_type, detail):
+            self.events.append((job_id, event_type, detail))
+    class Adapter:
+        async def execute(self, step, context):
+            return StepResult(step.step_id, ExecutionStatus.PASSED, outputs={"result": "OK"})
+    queue = Queue()
+    handler = WorkflowJobHandler(
+        queue,
+        topology_loader=lambda job: {
+            "systems": [{"system_id": "bank", "modules": [{"module_id": "ccm"}]}],
+            "environments": [{"environment_id": "sit", "systems": {
+                "bank": {"base_url": "https://bank.example.test"}
+            }}],
+        },
+        adapter_factory=lambda job, topology: {"api": Adapter()},
+    )
+    job = {
+        "job_id": "job-e2e",
+        "payload": {
+            "workflow": {
+                "workflow_id": "w1", "project_id": "p1", "name": "CCM smoke",
+                "steps": [{"step_id": "read", "system_id": "bank", "module_id": "ccm",
+                           "adapter": "api", "action": "get"}],
+            },
+            "context": {"data": {"case_ref": "QA-001"}},
+        },
+    }
+    result = asyncio.run(handler(job))
+    assert result["status"] == "PASSED"
+    assert result["summary"]["step_status_counts"]["passed"] == 1
+    assert any(event[1] == "WORKFLOW_FINISHED" for event in queue.events)
