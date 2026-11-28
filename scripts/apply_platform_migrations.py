@@ -22,8 +22,12 @@ def apply_migration(confirm_backup: bool = False) -> str:
             ).fetchone()
             if applied:
                 return "Migration 0001_multi_system_platform already applied; no change made."
-        # psycopg simple-query mode is used for this reviewed multi-statement migration.
-        conn.execute(sql, prepare=False)
+        # Execute statements individually so psycopg does not send a multi-command
+        # string through the extended/prepared statement protocol.
+        for statement in sql.split(";"):
+            statement = statement.strip()
+            if statement:
+                conn.execute(statement, prepare=False)
     return "Migration 0001_multi_system_platform applied successfully."
 
 def main() -> int:
