@@ -43,6 +43,53 @@ class PlatformRepository:
     def __init__(self, connection_factory):
         self.connection_factory = connection_factory
 
+    def create_workspace(self, workspace_id: str, name: str, owner_user_id: str) -> None:
+        if not all(str(value).strip() for value in (workspace_id, name, owner_user_id)):
+            raise ValueError("workspace_id, name and owner_user_id are required.")
+        with self.connection_factory() as conn:
+            conn.execute(
+                "INSERT INTO platform_workspaces(workspace_id,name) VALUES (%s,%s)",
+                (workspace_id, name.strip()),
+            )
+            conn.execute(
+                "INSERT INTO platform_workspace_memberships(workspace_id,user_id,role) VALUES (%s,%s,'OWNER')",
+                (workspace_id, owner_user_id),
+            )
+
+    def create_project(self, project_id: str, workspace_id: str, name: str,
+                       actor_id: str, description: str = "") -> None:
+        with self.connection_factory() as conn:
+            membership = conn.execute(
+                "SELECT role FROM platform_workspace_memberships WHERE workspace_id=%s AND user_id=%s",
+                (workspace_id, actor_id),
+            ).fetchone()
+            if not membership or membership["role"] not in {"OWNER", "ADMIN"}:
+                raise PermissionError("Workspace owner/admin role is required.")
+            conn.execute(
+                "INSERT INTO platform_projects(project_id,workspace_id,name,description) VALUES (%s,%s,%s,%s)",
+                (project_id, workspace_id, name.strip(), description.strip()),
+            )
+            conn.execute(
+                "INSERT INTO platform_project_memberships(project_id,user_id,role) VALUES (%s,%s,'PROJECT_ADMIN')",
+                (project_id, actor_id),
+            )
+
+    def grant_project_membership(self, project_id: str, actor_id: str,
+                                 user_id: str, role: str) -> None:
+        role = role.upper()
+        if role not in {"PROJECT_ADMIN", "TEST_LEAD", "TESTER", "VIEWER"}:
+            raise ValueError("Unsupported project role.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, PROJECT_ADMIN)
+            conn.execute(
+                """
+                INSERT INTO platform_project_memberships(project_id,user_id,role)
+                VALUES (%s,%s,%s)
+                ON CONFLICT(project_id,user_id) DO UPDATE SET role=EXCLUDED.role
+                """,
+                (project_id, user_id, role),
+            )
+
     def register_system(self, project_id: str, actor_id: str, system_id: str,
                         name: str, modules: list[dict[str, str]], system_type: str = "WEB") -> None:
         with self.connection_factory() as conn:
@@ -200,6 +247,37 @@ class PlatformRepository:
                 """,
                 (workflow.workflow_id, project_id, workflow.name, workflow.version,
                  json.dumps(workflow.to_dict(), ensure_ascii=False)),
+            )
+
+    def approve_profile(self, project_id: str, actor_id: str,
+                       profile_version_id: str) -> None:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            profile = conn.execute(
+                "SELECT 1 FROM platform_application_profiles WHERE project_id=%s AND profile_version_id=%s AND status='DRAFT'",
+                (project_id, profile_version_id)
+            ).fetchone()
+            if not profile:
+                raise PlatformValidationError("Draft Application Profile not found.")
+            pages = conn.execute(
+                "SELECT COUNT(*) AS count FROM platform_profile_pages WHERE profile_version_id=%s",
+                (profile_version_id,)
+            ).fetchone()
+            if int(pages["count"]) < 1:
+                raise PlatformValidationError("Application Profile requires at least one observed page.")
+            unverified = conn.execute(
+                "SELECT COUNT(*) AS count FROM platform_semantic_targets WHERE project_id=%s AND profile_version_id=%s AND verified=FALSE",
+                (project_id, profile_version_id)
+            ).fetchone()
+            if int(unverified["count"]) > 0:
+                raise PlatformValidationError("Every saved semantic target must be explicitly verified or removed before profile approval.")
+            conn.execute(
+                """
+                UPDATE platform_application_profiles
+                SET status='APPROVED',approved_by=%s,approved_at=NOW()
+                WHERE project_id=%s AND profile_version_id=%s AND status='DRAFT'
+                """,
+                (actor_id, project_id, profile_version_id)
             )
 
     def approve_workflow(self, project_id: str, actor_id: str, workflow_id: str,
