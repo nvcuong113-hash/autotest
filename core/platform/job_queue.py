@@ -1,0 +1,152 @@
+from __future__ import annotations
+import json
+from datetime import timedelta
+from typing import Any, Callable
+
+_TERMINAL = {"PASSED", "FAILED", "CANCELLED"}
+
+class PostgresJobQueue:
+    """Durable PostgreSQL queue with row locking, worker leases and no blind replay.
+
+    Expired RUNNING jobs become INTERRUPTED. They are not silently re-queued because
+    a worker may have completed a non-idempotent business action before crashing.
+    Resume must be a separately reviewed operation using persisted step checkpoints.
+    """
+    def __init__(self, connection_factory: Callable[[], Any], lease_seconds: int = 90):
+        self.connection_factory = connection_factory
+        self.lease_seconds = max(15, min(int(lease_seconds), 3600))
+
+    def enqueue(self, *, job_id: str, project_id: str, environment_id: str,
+                payload: dict[str, Any], workflow_id: str | None = None,
+                plan_id: str | None = None, priority: int = 100,
+                idempotency_key: str | None = None, requested_by: str = "") -> dict[str, Any]:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        with self.connection_factory() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO platform_jobs
+                    (job_id, project_id, environment_id, workflow_id, plan_id,
+                     payload, priority, idempotency_key, requested_by)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                ON CONFLICT (project_id, idempotency_key) DO NOTHING
+                RETURNING *
+                """,
+                (job_id, project_id, environment_id, workflow_id, plan_id,
+                 encoded, int(priority), idempotency_key, requested_by),
+            ).fetchone()
+            if row is None and idempotency_key:
+                row = conn.execute(
+                    "SELECT * FROM platform_jobs WHERE project_id=%s AND idempotency_key=%s",
+                    (project_id, idempotency_key),
+                ).fetchone()
+            if row is None:
+                raise RuntimeError("Could not enqueue or retrieve the job.")
+            if row["job_id"] == job_id:
+                self._event(conn, job_id, "JOB_QUEUED", {"priority": int(priority)})
+            return dict(row)
+
+    def claim(self, worker_id: str) -> dict[str, Any] | None:
+        if not worker_id.strip():
+            raise ValueError("worker_id is required.")
+        with self.connection_factory() as conn:
+            candidate = conn.execute(
+                """
+                SELECT job_id FROM platform_jobs
+                WHERE status='QUEUED'
+                ORDER BY priority ASC, queued_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+                """
+            ).fetchone()
+            if candidate is None:
+                return None
+            job_id = candidate["job_id"]
+            row = conn.execute(
+                """
+                UPDATE platform_jobs
+                SET status='RUNNING', worker_id=%s, attempts=attempts+1,
+                    started_at=COALESCE(started_at, NOW()),
+                    heartbeat_at=NOW(),
+                    lease_expires_at=NOW() + (%s * INTERVAL '1 second')
+                WHERE job_id=%s AND status='QUEUED'
+                RETURNING *
+                """,
+                (worker_id, self.lease_seconds, job_id),
+            ).fetchone()
+            if row is None:
+                return None
+            self._event(conn, job_id, "JOB_CLAIMED", {"worker_id": worker_id, "attempt": row["attempts"]})
+            return dict(row)
+
+    def heartbeat(self, job_id: str, worker_id: str) -> bool:
+        with self.connection_factory() as conn:
+            row = conn.execute(
+                """
+                UPDATE platform_jobs
+                SET heartbeat_at=NOW(),
+                    lease_expires_at=NOW() + (%s * INTERVAL '1 second')
+                WHERE job_id=%s AND worker_id=%s AND status='RUNNING'
+                RETURNING job_id
+                """,
+                (self.lease_seconds, job_id, worker_id),
+            ).fetchone()
+            return row is not None
+
+    def finish(self, job_id: str, worker_id: str, status: str,
+               summary: dict[str, Any] | None = None) -> bool:
+        terminal = status.upper()
+        if terminal not in _TERMINAL:
+            raise ValueError(f"Invalid terminal job status: {status}.")
+        encoded = json.dumps(summary or {}, ensure_ascii=False, allow_nan=False)
+        with self.connection_factory() as conn:
+            row = conn.execute(
+                """
+                UPDATE platform_jobs
+                SET status=%s, summary=%s::jsonb, finished_at=NOW(),
+                    worker_id=NULL, lease_expires_at=NULL, heartbeat_at=NOW()
+                WHERE job_id=%s AND worker_id=%s AND status='RUNNING'
+                RETURNING job_id
+                """,
+                (terminal, encoded, job_id, worker_id),
+            ).fetchone()
+            if row is None:
+                return False
+            self._event(conn, job_id, "JOB_" + terminal, summary or {})
+            return True
+
+    def record_event(self, job_id: str, event_type: str,
+                     detail: dict[str, Any] | None = None) -> None:
+        encoded = json.dumps(detail or {}, ensure_ascii=False, allow_nan=False)
+        with self.connection_factory() as conn:
+            self._event(conn, job_id, event_type, detail or {}, encoded=encoded)
+
+    def reap_expired_leases(self) -> list[str]:
+        """Mark crashed workers as INTERRUPTED; never automatically replay a workflow."""
+        with self.connection_factory() as conn:
+            rows = conn.execute(
+                """
+                UPDATE platform_jobs
+                SET status='INTERRUPTED', finished_at=NOW(),
+                    worker_id=NULL, lease_expires_at=NULL
+                WHERE status='RUNNING' AND lease_expires_at < NOW()
+                RETURNING job_id
+                """
+            ).fetchall()
+            job_ids = [row["job_id"] for row in rows]
+            for job_id in job_ids:
+                self._event(conn, job_id, "JOB_LEASE_EXPIRED", {"recovery": "manual_review_required"})
+            return job_ids
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self.connection_factory() as conn:
+            row = conn.execute("SELECT * FROM platform_jobs WHERE job_id=%s", (job_id,)).fetchone()
+            return dict(row) if row else None
+
+    @staticmethod
+    def _event(conn: Any, job_id: str, event_type: str,
+               detail: dict[str, Any], encoded: str | None = None) -> None:
+        body = encoded or json.dumps(detail, ensure_ascii=False, allow_nan=False)
+        conn.execute(
+            "INSERT INTO platform_job_events(job_id, event_type, detail) VALUES (%s, %s, %s::jsonb)",
+            (job_id, event_type, body),
+        )
