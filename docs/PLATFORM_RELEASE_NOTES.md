@@ -8,12 +8,14 @@
 - System/module/environment registry writes with HTTPS and allowlisted-host checks.
 - External secret references only; raw credentials are not accepted in topology.
 - Additive schema for workspace, project, system, module, environment, profile and mapping version records.
+- Authenticated Streamlit workspace with OIDC actor identity, bootstrap owner, project membership management and project-scoped read/write operations.
 
 ### Requirement and test design
 - Source-document metadata and immutable object reference storage.
 - Versioned requirement keys with source-reference links.
 - AI scenario design constrained to supplied requirement IDs and declared system/module pairs.
 - Persistence methods for scenarios and versioned test cases with project-scoped traceability.
+- Streamlit screens to import legacy Requirements as drafts, approve them, generate/save AI Scenario drafts and create linked Test Cases.
 - Deterministic synthetic test-data generation and dataset persistence.
 - Requirement coverage, uncovered requirement and orphan-case reporting.
 
@@ -22,6 +24,7 @@
 - Page inventory with required observation evidence.
 - Versioned semantic targets with explicit verification evidence.
 - Workflow approval checks referenced UI targets against verified targets in approved profiles.
+- Streamlit Application Profile management for page evidence, semantic locator drafts, reviewer verification and approval.
 
 ### Workflow and execution
 - Workflow domain contracts, DAG validation and topological execution.
@@ -35,27 +38,29 @@
 - Read-only database adapter with named query catalog, transaction read-only guard, statement timeout and explicit output-column projection.
 - PostgreSQL durable job queue with SKIP LOCKED claiming, worker leases, heartbeat and job events.
 - Worker and workflow-job handler with async adapter lifecycle cleanup.
+- Separate Render platform-worker Web Service, health endpoint, queue poller, lease reaper and dedicated Playwright container; per-system UI actions are serialized to avoid shared-page races.
+- Streamlit Workflow Studio, approved workflow queueing, job/step history and a conservative quality view.
 - Defect creation/status persistence and evidence-referenced AI failure hypotheses.
 - Traceability-driven regression selection and conservative QA release summary.
 
 ### Database and tests
-- Additive migrations 0001 and 0002; existing legacy tables are not dropped or rewritten.
+- Additive migrations 0001, 0002 and 0003; existing legacy tables are not dropped or rewritten.
 - Explicit opt-in versioned migration runner. Dry-run is the default.
 - Tests cover topology, DAG, data handoff, retries, API/DB/UI guardrails, queue worker, scenario design, test data, quality gates, regression selection and AI evidence references.
-- GitHub Actions on the latest branch head: CI PASS (compile + pytest).
+- GitHub Actions on head bda73915186e7e10a224b0e2ef0a532c5e013778: compile PASS and 109 pytest tests PASS.
 
 ## Not yet complete — do not treat this branch as production-ready
 
-- The current Streamlit navigation and screens have not yet been connected to the new repository and workflow services.
-- No live project, workspace, system or environment configuration has been migrated from the current pilot into platform_* records.
-- Migrations have **not** been applied to Neon. No live database was modified.
-- The queue and worker classes exist, but the separate Render worker service/bootstrap, worker deployment, health monitoring and per-system concurrency limits are not wired.
-- Step executions are not yet durably materialized into platform_step_executions; job lifecycle and event records are persisted, while full step checkpoint/resume is outstanding.
-- The async multi-system UI adapter is not yet wired into the existing synchronous Browser Runner HTTP endpoints.
-- API adapter is REST only; SOAP and message/event broker adapters are outstanding.
-- Evidence writer is injected; object-storage implementation, masking, retention and access controls are outstanding.
-- Full CRUD/read screens, authenticated user identity integration, permission UI, test-plan UI, defect dashboard and quality dashboard are outstanding.
-- Live SIT integration, real cross-system reconciliation fixtures, load tests, migration execution tests and security review remain required.
+- No platform migration has been applied to Neon. The migration runner is opt-in; live data has not been changed.
+- The Render UI staging service and platform worker service have not been created/deployed. A Render worker Blueprint and step-by-step rollout guide are included.
+- OIDC provider credentials, redirect URI and the bootstrap owner email must be configured in Render before the platform tab can be enabled.
+- Existing live projects, OAP Meta application profiles, environment connections and secrets have not been migrated into platform_* records.
+- The new platform worker uses its own isolated Playwright runtime; the existing synchronous Browser Runner HTTP endpoints remain dedicated to the legacy MVP and are not called by the new workflow worker.
+- Message/Event adapter is an extension point only; no Kafka/RabbitMQ or bank event connector is configured, so message steps remain BLOCKED.
+- API adapter is REST only; SOAP and broker-specific adapters remain outstanding.
+- Object-storage evidence writer, masking, retention and evidence access controls are not implemented.
+- Quality history intentionally reports INCOMPLETE until requirement coverage is loaded into its release-gate calculation. Defect CRUD/dashboard, dataset UI, test-plan UI and complete coverage dashboard remain outstanding.
+- No live SIT cross-system fixture, disposable-PostgreSQL migration test, load test or independent security review has been completed.
 
 ## Deployment boundary
 
