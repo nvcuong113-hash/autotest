@@ -163,7 +163,7 @@ def test_database_adapter_exports_only_explicit_columns_and_checks_row_count():
 
     class Cursor:
         description = [("status",), ("secret_value",)]
-        def execute(self, sql, params): pass
+        def execute(self, sql, params=None): pass
         def fetchmany(self, limit): return [("READY", "private")]
     class Connection:
         def cursor(self): return Cursor()
