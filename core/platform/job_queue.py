@@ -17,7 +17,8 @@ class PostgresJobQueue:
 
     def enqueue(self, *, job_id: str, project_id: str, environment_id: str,
                 payload: dict[str, Any], workflow_id: str | None = None,
-                plan_id: str | None = None, priority: int = 100,
+                workflow_version: int | None = None, plan_id: str | None = None,
+                priority: int = 100,
                 idempotency_key: str | None = None, requested_by: str = "",
                 max_attempts: int = 1) -> dict[str, Any]:
         if not 1 <= int(max_attempts) <= 10:
@@ -27,13 +28,13 @@ class PostgresJobQueue:
             row = conn.execute(
                 """
                 INSERT INTO platform_jobs
-                    (job_id, project_id, environment_id, workflow_id, plan_id,
+                    (job_id, project_id, environment_id, workflow_id, workflow_version, plan_id,
                      payload, priority, idempotency_key, requested_by, max_attempts)
-                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s)
                 ON CONFLICT (project_id, idempotency_key) DO NOTHING
                 RETURNING *
                 """,
-                (job_id, project_id, environment_id, workflow_id, plan_id,
+                (job_id, project_id, environment_id, workflow_id, workflow_version, plan_id,
                  encoded, int(priority), idempotency_key, requested_by, int(max_attempts)),
             ).fetchone()
             if row is None and idempotency_key:
