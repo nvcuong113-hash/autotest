@@ -1,6 +1,40 @@
 -- AutoTest platform extension: membership, versioned profiles, mapping, data and defects.
 -- Additive only. No legacy tables are changed.
 
+CREATE TABLE IF NOT EXISTS platform_source_documents (
+    document_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    object_uri TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    confidentiality TEXT NOT NULL DEFAULT 'INTERNAL',
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    uploaded_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (project_id, document_id),
+    UNIQUE (project_id, sha256)
+);
+
+ALTER TABLE platform_requirements
+    ADD COLUMN IF NOT EXISTS requirement_key TEXT,
+    ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'DRAFT',
+    ADD COLUMN IF NOT EXISTS evidence JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_platform_requirement_versions
+    ON platform_requirements(project_id, requirement_key, version)
+    WHERE requirement_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS platform_requirement_documents (
+    project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
+    requirement_id TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    source_ref TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (requirement_id, document_id),
+    FOREIGN KEY (project_id, requirement_id) REFERENCES platform_requirements(project_id, requirement_id),
+    FOREIGN KEY (project_id, document_id) REFERENCES platform_source_documents(project_id, document_id)
+);
+
 CREATE TABLE IF NOT EXISTS platform_workspace_memberships (
     workspace_id TEXT NOT NULL REFERENCES platform_workspaces(workspace_id),
     user_id TEXT NOT NULL,
