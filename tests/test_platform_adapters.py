@@ -190,3 +190,35 @@ def test_api_redirect_handler_does_not_follow_to_unapproved_host():
     assert _NoRedirect().redirect_request(
         request, None, 302, "Found", {}, "https://attacker.example/steal"
     ) is None
+
+
+def test_queue_worker_marks_successful_job_passed():
+    from core.platform.worker import QueueWorker
+    class Queue:
+        def __init__(self): self.finished = None
+        def claim(self, worker_id): return {"job_id": "job-1"}
+        def heartbeat(self, job_id, worker_id): return True
+        def finish(self, job_id, worker_id, status, summary):
+            self.finished = (job_id, worker_id, status, summary)
+            return True
+    queue = Queue()
+    worker = QueueWorker(queue, lambda job: {"status": "PASSED", "summary": {"passed_steps": 3}}, "worker-1")
+    assert worker.run_once() is True
+    assert queue.finished == ("job-1", "worker-1", "PASSED", {"passed_steps": 3})
+
+def test_queue_worker_sanitizes_handler_exception_details():
+    from core.platform.worker import QueueWorker
+    class Queue:
+        def __init__(self): self.finished = None
+        def claim(self, worker_id): return {"job_id": "job-2"}
+        def heartbeat(self, job_id, worker_id): return True
+        def finish(self, job_id, worker_id, status, summary):
+            self.finished = (status, summary)
+            return True
+    queue = Queue()
+    def fail(job):
+        raise RuntimeError("sensitive request body must not be included in queue summary")
+    assert QueueWorker(queue, fail, "worker-2").run_once() is True
+    assert queue.finished[0] == "FAILED"
+    assert "sensitive request body" not in str(queue.finished[1])
+    assert queue.finished[1]["error_type"] == "RuntimeError"
