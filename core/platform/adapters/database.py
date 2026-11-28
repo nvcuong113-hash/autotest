@@ -53,8 +53,35 @@ class ReadOnlyDatabaseAdapter:
             columns, rows = await asyncio.to_thread(query)
         except Exception as exc:
             return StepResult(step.step_id, ExecutionStatus.FAILED, message=f"Database query error: {type(exc).__name__}.")
+        expected_count = step.inputs.get("expected_row_count")
+        passed = expected_count is None or len(rows) == int(expected_count)
+        output_columns = step.inputs.get("output_columns") or []
+        if output_columns and not set(output_columns).issubset(set(columns)):
+            return StepResult(step.step_id, ExecutionStatus.BLOCKED, message="Requested output_columns are not in the approved query result.")
+        # Do not export whole database rows by default. Only explicitly selected columns
+        # can be handed to downstream workflow steps.
+        selected_rows = (
+            [{column: row.get(column) for column in output_columns} for row in rows]
+            if output_columns else []
+        )
+        assertions_failed = []
+        for assertion in step.assertions:
+            column = str(assertion.get("column") or "")
+            if column not in columns:
+                assertions_failed.append(f"Unknown column: {column}")
+                continue
+            matches = [row.get(column) for row in rows]
+            if "equals" in assertion and not any(value == assertion["equals"] for value in matches):
+                assertions_failed.append(f"No row matched {column}=expected")
+            if "contains" in assertion and not any(str(assertion["contains"]) in str(value) for value in matches):
+                assertions_failed.append(f"No row contained expected value in {column}")
+        passed = passed and not assertions_failed
         return StepResult(
-            step.step_id, ExecutionStatus.PASSED,
-            outputs={"columns": columns, "rows": rows, "row_count": len(rows)},
+            step.step_id, ExecutionStatus.PASSED if passed else ExecutionStatus.FAILED,
+            outputs={"columns": columns, "rows": selected_rows, "row_count": len(rows)},
             evidence=[{"type": "database_read", "query_id": query_id, "row_count": len(rows)}],
+            message="" if passed else (
+                f"Expected {expected_count} rows, received {len(rows)}."
+                + (" " + "; ".join(assertions_failed) if assertions_failed else "")
+            ),
         )
