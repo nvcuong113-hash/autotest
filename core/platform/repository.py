@@ -4,7 +4,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
-from core.platform.contracts import PlatformValidationError, WorkflowSpec
+from core.platform.contracts import PlatformValidationError, WorkflowSpec, assert_no_embedded_secrets
 from core.platform.workflow_engine import validate_workflow
 
 PROJECT_ADMIN = {"PROJECT_ADMIN", "OWNER", "ADMIN"}
@@ -129,6 +129,7 @@ class PlatformRepository:
                              allowed_hosts: list[str], secret_ref: str = "",
                              settings: dict[str, Any] | None = None) -> None:
         safe_url = validate_environment_url(base_url, allowed_hosts)
+        assert_no_embedded_secrets(settings or {})
         with self.connection_factory() as conn:
             _authorize(conn, project_id, actor_id, TEST_DESIGN)
             if secret_ref and not conn.execute(
