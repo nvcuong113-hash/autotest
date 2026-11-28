@@ -260,11 +260,17 @@ class PlatformRepository:
             if not profile:
                 raise PlatformValidationError("Draft Application Profile not found.")
             pages = conn.execute(
-                "SELECT COUNT(*) AS count FROM platform_profile_pages WHERE profile_version_id=%s",
+                """
+                SELECT COUNT(*) AS count,
+                       COUNT(*) FILTER (WHERE evidence='{}'::jsonb) AS missing_evidence
+                FROM platform_profile_pages WHERE profile_version_id=%s
+                """,
                 (profile_version_id,)
             ).fetchone()
             if int(pages["count"]) < 1:
                 raise PlatformValidationError("Application Profile requires at least one observed page.")
+            if int(pages["missing_evidence"]) > 0:
+                raise PlatformValidationError("Every page requires observation evidence before profile approval.")
             unverified = conn.execute(
                 "SELECT COUNT(*) AS count FROM platform_semantic_targets WHERE project_id=%s AND profile_version_id=%s AND verified=FALSE",
                 (project_id, profile_version_id)
