@@ -88,6 +88,13 @@ class _QueueObserver:
         self.queue.record_event(self.job_id, event_type.upper(), detail)
 
 
+class AdapterRuntime:
+    """Adapters plus an optional async cleanup callback for browser/database sessions."""
+    def __init__(self, adapters: dict[str, Any], close: Callable[[], Any] | None = None):
+        self.adapters = adapters
+        self.close = close
+
+
 class WorkflowJobHandler:
     """Connect a claimed durable job to the multi-system workflow engine.
 
@@ -110,7 +117,15 @@ class WorkflowJobHandler:
         topology = self.topology_loader(job)
         validate_topology(topology)
         workflow = WorkflowSpec.from_dict(payload["workflow"])
-        adapters = self.adapter_factory(job, topology)
+        runtime = self.adapter_factory(job, topology)
+        if inspect.isawaitable(runtime):
+            runtime = await runtime
+        if isinstance(runtime, AdapterRuntime):
+            adapters, cleanup = runtime.adapters, runtime.close
+        else:
+            adapters, cleanup = runtime, None
+        if not isinstance(adapters, dict):
+            raise TypeError("adapter_factory must return a dict or AdapterRuntime.")
         engine = WorkflowEngine(
             adapters,
             observer=_QueueObserver(self.queue, str(job["job_id"])),
@@ -119,12 +134,18 @@ class WorkflowJobHandler:
             system["system_id"]: {module["module_id"] for module in system.get("modules", [])}
             for system in topology["systems"]
         }
-        result = await engine.run(
-            workflow,
-            initial_context=payload.get("context") or {},
-            known_systems=set(modules),
-            known_modules=modules,
-        )
+        try:
+            result = await engine.run(
+                workflow,
+                initial_context=payload.get("context") or {},
+                known_systems=set(modules),
+                known_modules=modules,
+            )
+        finally:
+            if cleanup is not None:
+                closed = cleanup()
+                if inspect.isawaitable(closed):
+                    await closed
         counts = {
             status.value.lower(): sum(item.status == status for item in result.step_results.values())
             for status in (ExecutionStatus.PASSED, ExecutionStatus.FAILED,
