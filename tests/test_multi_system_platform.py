@@ -189,3 +189,67 @@ def test_workflow_resolves_data_dictionary_and_step_outputs():
     })
     result = asyncio.run(WorkflowEngine({"api": Adapter()}).run(plan, initial_context={"data": {"customer_id": "CUST-001"}}))
     assert result.status == ExecutionStatus.PASSED
+
+
+def test_scenario_designer_creates_traceable_cross_system_scenario(monkeypatch):
+    import core.platform.scenario_designer as designer
+    class Provider:
+        def generate_json(self, prompt, schema, max_tokens):
+            return {"scenarios": [{
+                "title": "Tạo đơn trên ERP và ghi nhận tại ngân hàng",
+                "objective": "Kiểm tra đồng bộ yêu cầu",
+                "scenario_type": "integration",
+                "requirement_ids": ["R-ERP-01", "R-BANK-01"],
+                "systems": [
+                    {"system_id": "erp", "module_id": "sales"},
+                    {"system_id": "bank", "module_id": "ccm"},
+                ],
+                "actor": "Người dùng kiểm thử",
+                "preconditions": ["Hai hệ thống SIT sẵn sàng"],
+                "test_intent": "Đối chiếu mã tham chiếu hai hệ thống",
+                "expected_outcomes": ["Mã tham chiếu khớp"],
+                "test_data_needs": ["Mã giao dịch tổng hợp"],
+                "risk": "Sai lệch dữ liệu liên hệ thống",
+            }]}
+    monkeypatch.setattr(designer, "get_ai_provider", lambda: Provider())
+    scenarios = designer.design_scenarios(
+        [
+            {"req_key": "R-ERP-01", "title": "Tạo yêu cầu", "source_ref": "SRS 2.1"},
+            {"req_key": "R-BANK-01", "title": "Tiếp nhận yêu cầu", "source_ref": "API 3.2"},
+        ],
+        {
+            "systems": [
+                {"system_id": "erp", "modules": [{"module_id": "sales"}]},
+                {"system_id": "bank", "modules": [{"module_id": "ccm"}]},
+            ],
+            "environments": [{"environment_id": "sit", "systems": {
+                "erp": {"base_url": "https://erp.example.test"},
+                "bank": {"base_url": "https://bank.example.test"},
+            }}],
+        },
+    )
+    assert len(scenarios) == 1
+    assert scenarios[0]["scenario_type"] == "integration"
+    assert len(scenarios[0]["systems"]) == 2
+    assert scenarios[0]["source_refs"] == ["API 3.2", "SRS 2.1"]
+    assert scenarios[0]["status"] == "DRAFT"
+
+def test_scenario_designer_rejects_unknown_system_module_reference(monkeypatch):
+    import core.platform.scenario_designer as designer
+    class Provider:
+        def generate_json(self, prompt, schema, max_tokens):
+            return {"scenarios": [{
+                "title": "Invalid scenario", "objective": "test",
+                "scenario_type": "positive", "requirement_ids": ["R1"],
+                "systems": [{"system_id": "bank", "module_id": "missing"}],
+                "test_intent": "verify",
+            }]}
+    monkeypatch.setattr(designer, "get_ai_provider", lambda: Provider())
+    with pytest.raises(PlatformValidationError):
+        designer.design_scenarios(
+            [{"req_key": "R1", "title": "Requirement"}],
+            {"systems": [{"system_id": "bank", "modules": [{"module_id": "ccm"}]}],
+             "environments": [{"environment_id": "sit", "systems": {
+                 "bank": {"base_url": "https://bank.example.test"}
+             }}]},
+        )
