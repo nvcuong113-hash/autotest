@@ -1,19 +1,58 @@
 # Platform Foundation Release Notes
 
-## Added on feat/multi-system-e2e-platform
-- Platform-level domain contracts for workflows, execution statuses and step results.
-- Multi-system/module/environment topology validation.
-- Dependency graph validation and topological execution layers.
-- In-process workflow engine with bounded concurrency, data handoff, conditions and idempotent-only retry.
-- REST API adapter with environment host allowlist and write-operation opt-in.
-- Read-only database adapter limited to pre-reviewed named SELECT/CTE queries.
-- Semantic Playwright UI adapter that requires an injected verified-target resolver.
-- Requirement coverage reporting for uncovered requirements and orphan cases.
-- Guarded Gemini workflow-draft function that validates system/module and approved UI target references.
-- Additive Postgres schema for multi-system platform entities.
+## Implemented on feat/multi-system-e2e-platform
 
-## Not yet complete
-This branch is a platform foundation, not yet the full integrated product. The legacy Streamlit navigation is not yet wired to the new services. The Postgres migration has not been applied. Existing Browser Runner endpoints are not yet adapted to the new UI adapter. A durable distributed queue, worker leases, cancellation/resume, message broker adapter, evidence object storage, defect lifecycle, regression impact engine, and complete CRUD screens remain in the delivery backlog.
+### Domain and tenancy
+- Multi-system, module and environment topology contracts.
+- PostgreSQL workspace/project membership repository with project roles and scoped operations.
+- System/module/environment registry writes with HTTPS and allowlisted-host checks.
+- External secret references only; raw credentials are not accepted in topology.
+- Additive schema for workspace, project, system, module, environment, profile and mapping version records.
+
+### Requirement and test design
+- Source-document metadata and immutable object reference storage.
+- Versioned requirement keys with source-reference links.
+- AI scenario design constrained to supplied requirement IDs and declared system/module pairs.
+- Persistence methods for scenarios and versioned test cases with project-scoped traceability.
+- Deterministic synthetic test-data generation and dataset persistence.
+- Requirement coverage, uncovered requirement and orphan-case reporting.
+
+### Application intelligence
+- Application Profile draft/version persistence and approval gates.
+- Page inventory with required observation evidence.
+- Versioned semantic targets with explicit verification evidence.
+- Workflow approval checks referenced UI targets against verified targets in approved profiles.
+
+### Workflow and execution
+- Workflow domain contracts, DAG validation and topological execution.
+- Cross-system workflow execution with bounded concurrency, conditions, explicit data handoff and idempotent-only retry.
+- Asynchronous Playwright sessions with isolated browser contexts per system; UI adapter reuses the existing verified semantic target registry.
+- REST API adapter with host allowlist, redirect blocking, secret references, response assertions and data-minimized outputs.
+- Read-only database adapter with named query catalog, transaction read-only guard, statement timeout and explicit output-column projection.
+- PostgreSQL durable job queue with SKIP LOCKED claiming, worker leases, heartbeat and job events.
+- Worker and workflow-job handler with async adapter lifecycle cleanup.
+- Defect creation/status persistence and evidence-referenced AI failure hypotheses.
+- Traceability-driven regression selection and conservative QA release summary.
+
+### Database and tests
+- Additive migrations 0001 and 0002; existing legacy tables are not dropped or rewritten.
+- Explicit opt-in versioned migration runner. Dry-run is the default.
+- Tests cover topology, DAG, data handoff, retries, API/DB/UI guardrails, queue worker, scenario design, test data, quality gates, regression selection and AI evidence references.
+- GitHub Actions on the latest branch head: CI PASS (compile + pytest).
+
+## Not yet complete — do not treat this branch as production-ready
+
+- The current Streamlit navigation and screens have not yet been connected to the new repository and workflow services.
+- No live project, workspace, system or environment configuration has been migrated from the current pilot into platform_* records.
+- Migrations have **not** been applied to Neon. No live database was modified.
+- The queue and worker classes exist, but the separate Render worker service/bootstrap, worker deployment, health monitoring and per-system concurrency limits are not wired.
+- Step executions are not yet durably materialized into platform_step_executions; job lifecycle and event records are persisted, while full step checkpoint/resume is outstanding.
+- The async multi-system UI adapter is not yet wired into the existing synchronous Browser Runner HTTP endpoints.
+- API adapter is REST only; SOAP and message/event broker adapters are outstanding.
+- Evidence writer is injected; object-storage implementation, masking, retention and access controls are outstanding.
+- Full CRUD/read screens, authenticated user identity integration, permission UI, test-plan UI, defect dashboard and quality dashboard are outstanding.
+- Live SIT integration, real cross-system reconciliation fixtures, load tests, migration execution tests and security review remain required.
 
 ## Deployment boundary
-Do not connect this branch to the live Render service until integrated UI/Runner work, migration review, security review and CI verification are complete. Existing Neon tables are not altered by the SQL file until it is explicitly applied.
+
+Do not point the live Render UI at this branch yet. Do not apply the SQL migrations until a current Neon backup has been created and verified, schema review is complete, and the migration is tested against a disposable PostgreSQL database. Keep the existing feat/srs-autotest-mvp branch and live deployment unchanged until the integrated release passes its acceptance suite.
