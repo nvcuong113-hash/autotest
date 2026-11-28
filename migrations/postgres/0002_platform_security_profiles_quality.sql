@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS platform_requirement_documents (
     requirement_id TEXT NOT NULL,
     document_id TEXT NOT NULL,
     source_ref TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (requirement_id, document_id),
+    PRIMARY KEY (project_id, requirement_id, document_id),
     FOREIGN KEY (project_id, requirement_id) REFERENCES platform_requirements(project_id, requirement_id),
     FOREIGN KEY (project_id, document_id) REFERENCES platform_source_documents(project_id, document_id)
 );
@@ -52,14 +52,14 @@ CREATE TABLE IF NOT EXISTS platform_project_memberships (
 );
 
 CREATE TABLE IF NOT EXISTS platform_secret_references (
-    secret_ref TEXT PRIMARY KEY,
+    secret_ref TEXT NOT NULL,
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
     provider TEXT NOT NULL CHECK (provider IN ('render_env', 'vault', 'aws_secrets_manager', 'gcp_secret_manager', 'azure_key_vault')),
     external_key TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     created_by TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (project_id, secret_ref)
+    PRIMARY KEY (project_id, secret_ref)
 );
 
 CREATE TABLE IF NOT EXISTS platform_application_profiles (
@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS platform_application_profiles (
     approved_at TIMESTAMPTZ,
     UNIQUE (project_id, profile_id, version),
     UNIQUE (project_id, profile_version_id),
+    UNIQUE (project_id, profile_version_id, system_id),
     FOREIGN KEY (project_id, system_id) REFERENCES platform_systems(project_id, system_id)
 );
 
@@ -107,7 +108,8 @@ CREATE TABLE IF NOT EXISTS platform_semantic_targets (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     verified_at TIMESTAMPTZ,
     UNIQUE (profile_version_id, page_id, target_id, version),
-    FOREIGN KEY (project_id, profile_version_id) REFERENCES platform_application_profiles(project_id, profile_version_id),
+    FOREIGN KEY (project_id, profile_version_id, system_id)
+        REFERENCES platform_application_profiles(project_id, profile_version_id, system_id),
     FOREIGN KEY (project_id, system_id) REFERENCES platform_systems(project_id, system_id),
     FOREIGN KEY (project_id, system_id, module_id) REFERENCES platform_modules(project_id, system_id, module_id),
     FOREIGN KEY (profile_version_id, page_id) REFERENCES platform_profile_pages(profile_version_id, page_id)
