@@ -1,6 +1,5 @@
 from __future__ import annotations
 import json
-from datetime import timedelta
 from typing import Any, Callable
 
 _TERMINAL = {"PASSED", "FAILED", "CANCELLED"}
@@ -19,20 +18,23 @@ class PostgresJobQueue:
     def enqueue(self, *, job_id: str, project_id: str, environment_id: str,
                 payload: dict[str, Any], workflow_id: str | None = None,
                 plan_id: str | None = None, priority: int = 100,
-                idempotency_key: str | None = None, requested_by: str = "") -> dict[str, Any]:
+                idempotency_key: str | None = None, requested_by: str = "",
+                max_attempts: int = 1) -> dict[str, Any]:
+        if not 1 <= int(max_attempts) <= 10:
+            raise ValueError("max_attempts must be between 1 and 10.")
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
         with self.connection_factory() as conn:
             row = conn.execute(
                 """
                 INSERT INTO platform_jobs
                     (job_id, project_id, environment_id, workflow_id, plan_id,
-                     payload, priority, idempotency_key, requested_by)
-                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                     payload, priority, idempotency_key, requested_by, max_attempts)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s)
                 ON CONFLICT (project_id, idempotency_key) DO NOTHING
                 RETURNING *
                 """,
                 (job_id, project_id, environment_id, workflow_id, plan_id,
-                 encoded, int(priority), idempotency_key, requested_by),
+                 encoded, int(priority), idempotency_key, requested_by, int(max_attempts)),
             ).fetchone()
             if row is None and idempotency_key:
                 row = conn.execute(
@@ -52,7 +54,7 @@ class PostgresJobQueue:
             candidate = conn.execute(
                 """
                 SELECT job_id FROM platform_jobs
-                WHERE status='QUEUED'
+                WHERE status='QUEUED' AND attempts < max_attempts
                 ORDER BY priority ASC, queued_at ASC
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
