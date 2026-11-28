@@ -54,12 +54,12 @@ def _resolve(value: Any, context: dict[str, Any]) -> Any:
         return value
     if value.startswith("$" + "{steps.") and value.endswith("}"):
         parts = value[2:-1].split(".")
-        if len(parts) != 3 or parts[1] != "outputs":
+        if len(parts) != 4 or parts[0] != "steps" or parts[2] != "outputs":
             raise PlatformValidationError(f"Invalid data reference: {value}.")
-        outputs = context.get("steps", {}).get(parts[0], {}).get("outputs", {})
-        if parts[2] not in outputs:
+        outputs = context.get("steps", {}).get(parts[1], {}).get("outputs", {})
+        if parts[3] not in outputs:
             raise PlatformValidationError(f"Missing step output: {value}.")
-        return outputs[parts[2]]
+        return outputs[parts[3]]
     return value
 
 class WorkflowEngine:
