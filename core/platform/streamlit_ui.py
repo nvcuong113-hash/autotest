@@ -604,7 +604,7 @@ def _render_quality(repo: PlatformRepository, project_id: str, actor: str) -> No
     quality=summarize_quality(
         [{"status":item["status"]} for item in steps],
         defects,
-        {"uncovered_requirement_ids":["coverage_not_loaded"]} if not steps else {},
+        {"uncovered_requirement_ids":["coverage_not_loaded"]},
     )
     st.write("**Release Gate của job đã chọn**")
     st.metric("Trạng thái",quality["release_status"])
