@@ -219,9 +219,10 @@ def build_job_handler(queue) -> WorkflowJobHandler:
                 if not profile_row:
                     raise PlatformValidationError(f"Approved profile version not found for {system_id}.")
                 profile = _as_dict(profile_row["definition"])
-                profile.setdefault("pages", {})
-                profile.setdefault("shared_targets", {})
-                profile.setdefault("policies", {})["require_verified_targets"] = True
+                profile["pages"] = _as_dict(profile.get("pages"))
+                profile["shared_targets"] = _as_dict(profile.get("shared_targets"))
+                profile["policies"] = _as_dict(profile.get("policies"))
+                profile["policies"]["require_verified_targets"] = True
                 for page in page_rows:
                     profile["pages"][str(page["page_id"])] = {
                         **_as_dict(profile["pages"].get(str(page["page_id"]))),
