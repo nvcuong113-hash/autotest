@@ -80,7 +80,7 @@ def test_ui_adapter_uses_verified_semantic_target_registry():
     }
     adapter = PlaywrightUIAdapter(
         pages={"erp": page}, profiles={"erp": profile},
-        base_urls={"erp": "https://erp.example.test"},
+        base_urls={"erp": "https://erp.example.test"}, allow_state_changes=True,
     )
     step = StepSpec(
         step_id="submit", system_id="erp", module_id="invoice",
@@ -108,7 +108,7 @@ def test_ui_adapter_blocks_unverified_or_missing_semantic_targets():
     }
     adapter = PlaywrightUIAdapter(
         pages={"erp": Page()}, profiles={"erp": profile},
-        base_urls={"erp": "https://erp.example.test"},
+        base_urls={"erp": "https://erp.example.test"}, allow_state_changes=True,
     )
     step = StepSpec(
         step_id="submit", system_id="erp", module_id="invoice",
@@ -222,3 +222,39 @@ def test_queue_worker_sanitizes_handler_exception_details():
     assert queue.finished[0] == "FAILED"
     assert "sensitive request body" not in str(queue.finished[1])
     assert queue.finished[1]["error_type"] == "RuntimeError"
+
+
+def test_ui_state_changing_actions_are_blocked_by_default():
+    import asyncio
+    from core.platform.adapters.ui import PlaywrightUIAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+    class Page:
+        url = "https://erp.example.test"
+    adapter = PlaywrightUIAdapter(
+        pages={"erp": Page()},
+        profiles={"erp": {"pages": {}, "shared_targets": {}}},
+        base_urls={"erp": "https://erp.example.test"},
+    )
+    step = StepSpec(
+        step_id="submit", system_id="erp", module_id="sales",
+        adapter="ui", action="click", target="invoice.submit",
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.BLOCKED
+    assert "disabled" in result.message
+
+def test_api_adapter_blocks_auth_and_host_header_overrides():
+    import asyncio
+    from core.platform.adapters.api import APIConnection, RestAPIAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+    adapter = RestAPIAdapter({
+        "bank": APIConnection("https://api.bank.example.test", ("api.bank.example.test",))
+    })
+    step = StepSpec(
+        step_id="read", system_id="bank", module_id="ccm",
+        adapter="api", action="get",
+        inputs={"method": "GET", "path": "/v1/status", "headers": {"Host": "attacker.example"}},
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.BLOCKED
+    assert "override" in result.message
