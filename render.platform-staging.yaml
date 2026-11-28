@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: oap-autotest-platform-staging
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: feat/multi-system-e2e-platform
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: PLATFORM_UI_ENABLED
+        value: "true"
+      - key: PLATFORM_BOOTSTRAP_OWNER_EMAIL
+        sync: false
+  - type: web
+    name: oap-autotest-platform-worker
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: feat/multi-system-e2e-platform
+    dockerfilePath: ./Dockerfile.platform-worker
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: PLATFORM_WORKER_LEASE_SECONDS
+        value: "90"
+      - key: PLATFORM_WORKER_POLL_SECONDS
+        value: "2"
+      - key: PLATFORM_ALLOW_UI_STATE_CHANGES
+        value: "false"
+      - key: PLATFORM_ALLOW_API_WRITES
+        value: "false"
