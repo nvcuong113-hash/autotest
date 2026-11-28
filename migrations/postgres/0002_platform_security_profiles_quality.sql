@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS platform_defects (
     ai_hypotheses JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    FOREIGN KEY (project_id, job_id) REFERENCES platform_jobs(project_id, job_id),
+    FOREIGN KEY (job_id, project_id) REFERENCES platform_jobs(job_id, project_id),
     FOREIGN KEY (project_id, test_case_id) REFERENCES platform_test_cases(project_id, test_case_id),
     FOREIGN KEY (project_id, requirement_id) REFERENCES platform_requirements(project_id, requirement_id)
 );
