@@ -53,3 +53,73 @@ def test_write_api_execution_is_blocked_by_default():
     }), {}))
     assert result.status == ExecutionStatus.BLOCKED
     assert "disabled" in result.message
+
+
+def test_ui_adapter_uses_verified_semantic_target_registry():
+    import asyncio
+    from core.platform.adapters.ui import PlaywrightUIAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+
+    class Locator:
+        def __init__(self): self.clicked = False
+        def click(self, timeout=None): self.clicked = True
+    class Page:
+        url = "https://erp.example.test/invoices"
+        def __init__(self): self.button = Locator()
+        def locator(self, selector):
+            assert selector == "button[data-action='submit']"
+            return self.button
+
+    page = Page()
+    profile = {
+        "policies": {"require_verified_targets": True},
+        "pages": {"invoice.list": {"path": "/invoices", "targets": {
+            "invoice.submit": {"verified": True, "by": "css", "value": "button[data-action='submit']"}
+        }}},
+        "shared_targets": {},
+    }
+    adapter = PlaywrightUIAdapter(
+        pages={"erp": page}, profiles={"erp": profile},
+        base_urls={"erp": "https://erp.example.test"},
+    )
+    step = StepSpec(
+        step_id="submit", system_id="erp", module_id="invoice",
+        adapter="ui", action="click", target="invoice.submit",
+        inputs={"page_id": "invoice.list"},
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.PASSED
+    assert page.button.clicked is True
+
+def test_ui_adapter_blocks_unverified_or_missing_semantic_targets():
+    import asyncio
+    from core.platform.adapters.ui import PlaywrightUIAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+
+    class Page:
+        url = "https://erp.example.test"
+        def locator(self, selector): raise AssertionError("must not resolve unverified target")
+    profile = {
+        "policies": {"require_verified_targets": True},
+        "pages": {"invoice.list": {"path": "/invoices", "targets": {
+            "invoice.submit": {"verified": False, "by": "css", "value": "button"}
+        }}},
+        "shared_targets": {},
+    }
+    adapter = PlaywrightUIAdapter(
+        pages={"erp": Page()}, profiles={"erp": profile},
+        base_urls={"erp": "https://erp.example.test"},
+    )
+    step = StepSpec(
+        step_id="submit", system_id="erp", module_id="invoice",
+        adapter="ui", action="click", target="invoice.submit",
+        inputs={"page_id": "invoice.list"},
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.BLOCKED
+
+def test_job_queue_rejects_non_terminal_finish_status_before_database_access():
+    from core.platform.job_queue import PostgresJobQueue
+    queue = PostgresJobQueue(lambda: (_ for _ in ()).throw(AssertionError("DB should not be opened")))
+    with pytest.raises(ValueError):
+        queue.finish("job-1", "worker-1", "QUEUED")
