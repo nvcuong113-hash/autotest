@@ -10,10 +10,11 @@ class PlaywrightUIAdapter:
     Pages must be created and used inside the same Browser Runner worker context.
     """
     def __init__(self, pages: dict[str, Any], profiles: dict[str, dict[str, Any]],
-                 base_urls: dict[str, str]):
+                 base_urls: dict[str, str], allow_state_changes: bool = False):
         self.pages = pages
         self.profiles = profiles
         self.base_urls = {key: value.rstrip("/") for key, value in base_urls.items()}
+        self.allow_state_changes = bool(allow_state_changes)
 
     async def execute(self, step: StepSpec, context: dict[str, Any]) -> StepResult:
         page = self.pages.get(step.system_id)
@@ -35,6 +36,12 @@ class PlaywrightUIAdapter:
             "timeout": step.timeout_seconds * 1000,
             "description": step.description,
         }
+        mutating_actions = {"click", "fill", "select_option", "check", "uncheck"}
+        if step.action.lower() in mutating_actions and not self.allow_state_changes:
+            return StepResult(
+                step.step_id, ExecutionStatus.BLOCKED,
+                message="UI state-changing actions are disabled for this execution. Enable only for an approved non-production environment.",
+            )
         try:
             execute_semantic_step(page, profile, semantic_step, base_url)
             return StepResult(
