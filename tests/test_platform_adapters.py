@@ -62,7 +62,7 @@ def test_ui_adapter_uses_verified_semantic_target_registry():
 
     class Locator:
         def __init__(self): self.clicked = False
-        def click(self, timeout=None): self.clicked = True
+        async def click(self, timeout=None): self.clicked = True
     class Page:
         url = "https://erp.example.test/invoices"
         def __init__(self): self.button = Locator()
