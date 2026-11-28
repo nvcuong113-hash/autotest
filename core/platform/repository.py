@@ -570,7 +570,8 @@ class PlatformRepository:
         if new_status not in {"OPEN", "TRIAGED", "IN_PROGRESS", "FIXED", "RETEST", "CLOSED", "REJECTED"}:
             raise ValueError("Unsupported defect status.")
         with self.connection_factory() as conn:
-            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            required_roles = TEST_REVIEW if new_status in {"CLOSED", "REJECTED"} else TEST_DESIGN
+            _authorize(conn, project_id, actor_id, required_roles)
             row = conn.execute(
                 """
                 UPDATE platform_defects SET status=%s,updated_at=NOW()
