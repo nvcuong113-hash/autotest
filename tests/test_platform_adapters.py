@@ -123,3 +123,70 @@ def test_job_queue_rejects_non_terminal_finish_status_before_database_access():
     queue = PostgresJobQueue(lambda: (_ for _ in ()).throw(AssertionError("DB should not be opened")))
     with pytest.raises(ValueError):
         queue.finish("job-1", "worker-1", "QUEUED")
+
+
+def test_api_adapter_checks_json_assertions_and_only_exports_selected_values(monkeypatch):
+    import asyncio
+    import json
+    from core.platform.adapters import api as api_module
+    from core.platform.adapters.api import APIConnection, RestAPIAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+
+    class Response:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self, limit): return json.dumps({
+            "data": {"state": "READY", "access_token": "do-not-export"}
+        }).encode()
+    class Opener:
+        def open(self, request, timeout): return Response()
+    monkeypatch.setattr(api_module, "build_opener", lambda *args: Opener())
+    adapter = RestAPIAdapter({
+        "bank": APIConnection("https://api.bank.example.test", ("api.bank.example.test",))
+    })
+    step = StepSpec(
+        step_id="read", system_id="bank", module_id="ccm",
+        adapter="api", action="get",
+        inputs={"method": "GET", "path": "/v1/status", "output_paths": ["data.state", "data.access_token"]},
+        assertions=({"path": "data.state", "equals": "READY"},),
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.PASSED
+    assert result.outputs["values"] == {"data.state": "READY"}
+    assert "do-not-export" not in str(result.to_dict())
+
+def test_database_adapter_exports_only_explicit_columns_and_checks_row_count():
+    import asyncio
+    from core.platform.adapters.database import ReadOnlyDatabaseAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+
+    class Cursor:
+        description = [("status",), ("secret_value",)]
+        def execute(self, sql, params): pass
+        def fetchmany(self, limit): return [("READY", "private")]
+    class Connection:
+        def cursor(self): return Cursor()
+        def close(self): pass
+    adapter = ReadOnlyDatabaseAdapter(
+        lambda system_id: Connection(),
+        {"status_lookup": "SELECT status, secret_value FROM account_status WHERE account_id=%(id)s"},
+    )
+    step = StepSpec(
+        step_id="db", system_id="bank", module_id="ccm",
+        adapter="database", action="select",
+        inputs={"query_id": "status_lookup", "params": {"id": "A1"},
+                "expected_row_count": 1, "output_columns": ["status"]},
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.PASSED
+    assert result.outputs["rows"] == [{"status": "READY"}]
+    assert "private" not in str(result.to_dict())
+
+def test_api_redirect_handler_does_not_follow_to_unapproved_host():
+    from urllib.request import Request
+    from core.platform.adapters.api import _NoRedirect
+    request = Request("https://api.example.test/resource")
+    assert _NoRedirect().redirect_request(
+        request, None, 302, "Found", {}, "https://attacker.example/steal"
+    ) is None
