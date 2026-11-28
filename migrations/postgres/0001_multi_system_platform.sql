@@ -156,13 +156,14 @@ CREATE TABLE IF NOT EXISTS platform_jobs (
     workflow_id TEXT,
     workflow_version INTEGER,
     environment_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'QUEUED',
+    status TEXT NOT NULL DEFAULT 'QUEUED'
+        CHECK (status IN ('QUEUED', 'RUNNING', 'PASSED', 'FAILED', 'CANCELLED', 'INTERRUPTED')),
     priority INTEGER NOT NULL DEFAULT 100,
     idempotency_key TEXT,
     requested_by TEXT,
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    max_attempts INTEGER NOT NULL DEFAULT 1,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 1 CHECK (max_attempts BETWEEN 1 AND 10),
     worker_id TEXT,
     heartbeat_at TIMESTAMPTZ,
     lease_expires_at TIMESTAMPTZ,
@@ -172,6 +173,8 @@ CREATE TABLE IF NOT EXISTS platform_jobs (
     summary JSONB NOT NULL DEFAULT '{}'::jsonb,
     UNIQUE (project_id, idempotency_key),
     UNIQUE (job_id, project_id),
+    CHECK ((workflow_id IS NULL AND workflow_version IS NULL) OR
+           (workflow_id IS NOT NULL AND workflow_version IS NOT NULL)),
     FOREIGN KEY (project_id, plan_id) REFERENCES platform_test_plans(project_id, plan_id),
     FOREIGN KEY (project_id, workflow_id, workflow_version)
         REFERENCES platform_workflows(project_id, workflow_id, version),
