@@ -650,3 +650,203 @@ class PlatformRepository:
             ).fetchone()
             if not row:
                 raise PlatformValidationError("Defect not found in this project.")
+
+
+    def bootstrap_workspace_project(self, workspace_id: str, workspace_name: str,
+                                    project_id: str, project_name: str,
+                                    actor_id: str, description: str = "") -> None:
+        if not all(str(value).strip() for value in (
+            workspace_id, workspace_name, project_id, project_name, actor_id
+        )):
+            raise ValueError("Workspace, project and authenticated actor are required.")
+        with self.connection_factory() as conn:
+            conn.execute(
+                "INSERT INTO platform_workspaces(workspace_id,name) VALUES (%s,%s) ON CONFLICT(workspace_id) DO NOTHING",
+                (workspace_id, workspace_name.strip()),
+            )
+            conn.execute(
+                """
+                INSERT INTO platform_workspace_memberships(workspace_id,user_id,role)
+                VALUES (%s,%s,'OWNER')
+                ON CONFLICT(workspace_id,user_id) DO NOTHING
+                """,
+                (workspace_id, actor_id),
+            )
+            membership = conn.execute(
+                "SELECT role FROM platform_workspace_memberships WHERE workspace_id=%s AND user_id=%s",
+                (workspace_id, actor_id),
+            ).fetchone()
+            if not membership or membership["role"] not in {"OWNER", "ADMIN"}:
+                raise PermissionError("Only the workspace owner/admin can bootstrap a project.")
+            conn.execute(
+                """
+                INSERT INTO platform_projects(project_id,workspace_id,name,description)
+                VALUES (%s,%s,%s,%s)
+                ON CONFLICT(project_id) DO NOTHING
+                """,
+                (project_id, workspace_id, project_name.strip(), description.strip()),
+            )
+            conn.execute(
+                """
+                INSERT INTO platform_project_memberships(project_id,user_id,role)
+                VALUES (%s,%s,'PROJECT_ADMIN')
+                ON CONFLICT(project_id,user_id) DO NOTHING
+                """,
+                (project_id, actor_id),
+            )
+
+    def list_accessible_projects(self, actor_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            return list(conn.execute(
+                """
+                SELECT DISTINCT p.project_id,p.workspace_id,p.name,p.description,p.status
+                FROM platform_projects p
+                LEFT JOIN platform_project_memberships pm
+                  ON pm.project_id=p.project_id AND pm.user_id=%s
+                LEFT JOIN platform_workspace_memberships wm
+                  ON wm.workspace_id=p.workspace_id AND wm.user_id=%s
+                WHERE pm.user_id IS NOT NULL OR wm.user_id IS NOT NULL
+                ORDER BY p.name,p.project_id
+                """,
+                (actor_id, actor_id),
+            ).fetchall())
+
+    def list_project_topology(self, project_id: str, actor_id: str) -> dict[str, Any]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            systems = conn.execute(
+                """
+                SELECT s.system_id,s.name,s.system_type,m.module_id,m.name AS module_name,
+                       m.description AS module_description,
+                       ap.profile_version_id,ap.profile_id,ap.version AS profile_version
+                FROM platform_systems s
+                LEFT JOIN platform_modules m
+                  ON m.project_id=s.project_id AND m.system_id=s.system_id
+                LEFT JOIN LATERAL (
+                    SELECT profile_version_id,profile_id,version
+                    FROM platform_application_profiles
+                    WHERE project_id=s.project_id AND system_id=s.system_id AND status='APPROVED'
+                    ORDER BY version DESC LIMIT 1
+                ) ap ON TRUE
+                WHERE s.project_id=%s
+                ORDER BY s.system_id,m.module_id
+                """,
+                (project_id,project_id),
+            ).fetchall()
+            environments = conn.execute(
+                """
+                SELECT environment_id,name,environment_type,status
+                FROM platform_environments WHERE project_id=%s
+                ORDER BY environment_id
+                """,
+                (project_id,),
+            ).fetchall()
+            connections = conn.execute(
+                """
+                SELECT environment_id,system_id,base_url,secret_ref,allowed_hosts,settings
+                FROM platform_system_connections WHERE project_id=%s
+                ORDER BY environment_id,system_id
+                """,
+                (project_id,),
+            ).fetchall()
+        by_system: dict[str, dict[str, Any]] = {}
+        for row in systems:
+            sid = str(row["system_id"])
+            item = by_system.setdefault(sid,{
+                "system_id":sid,"name":row["name"],"system_type":row["system_type"],
+                "modules":[],"approved_profile_version_id":row["profile_version_id"] or "",
+                "profile_id":row["profile_id"] or "",
+            })
+            if row["module_id"]:
+                item["modules"].append({
+                    "module_id":row["module_id"],"name":row["module_name"],
+                    "description":row["module_description"] or "",
+                })
+        env_index: dict[str, dict[str, Any]] = {}
+        for row in environments:
+            env_index[str(row["environment_id"])] = {
+                "environment_id":str(row["environment_id"]),
+                "name":row["name"],"environment_type":row["environment_type"],
+                "status":row["status"],"systems":{},
+            }
+        for row in connections:
+            hosts=row["allowed_hosts"]
+            settings=row["settings"]
+            if isinstance(hosts,str): hosts=json.loads(hosts)
+            if isinstance(settings,str): settings=json.loads(settings)
+            env_index[str(row["environment_id"])]["systems"][str(row["system_id"])]={
+                "base_url":row["base_url"],"secret_ref":row["secret_ref"] or "",
+                "allowed_hosts":hosts or [],"settings":settings or {},
+            }
+        return {"systems":list(by_system.values()),"environments":list(env_index.values())}
+
+    def list_approved_targets(self, project_id: str, actor_id: str) -> dict[str, list[str]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            rows=conn.execute(
+                """
+                SELECT DISTINCT t.system_id,t.target_id
+                FROM platform_semantic_targets t
+                JOIN platform_application_profiles p
+                  ON p.project_id=t.project_id AND p.profile_version_id=t.profile_version_id
+                WHERE t.project_id=%s AND t.verified=TRUE AND p.status='APPROVED'
+                ORDER BY t.system_id,t.target_id
+                """,(project_id,)
+            ).fetchall()
+        result: dict[str,list[str]]={}
+        for row in rows:
+            result.setdefault(str(row["system_id"]),[]).append(str(row["target_id"]))
+        return result
+
+    def list_workflows(self, project_id: str, actor_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            return list(conn.execute(
+                """
+                SELECT workflow_id,name,version,status,definition,created_at,updated_at
+                FROM platform_workflows WHERE project_id=%s
+                ORDER BY workflow_id,version DESC
+                """,(project_id,)
+            ).fetchall())
+
+    def list_jobs(self, project_id: str, actor_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            return list(conn.execute(
+                """
+                SELECT job_id,workflow_id,workflow_version,environment_id,status,priority,
+                       attempts,queued_at,started_at,finished_at,summary
+                FROM platform_jobs WHERE project_id=%s
+                ORDER BY queued_at DESC LIMIT %s
+                """,(project_id,max(1,min(int(limit),500)))
+            ).fetchall())
+
+    def list_step_executions(self, project_id: str, actor_id: str,
+                             job_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            if not conn.execute(
+                "SELECT 1 FROM platform_jobs WHERE project_id=%s AND job_id=%s",
+                (project_id,job_id)
+            ).fetchone():
+                raise PlatformValidationError("Job does not belong to this project.")
+            return list(conn.execute(
+                """
+                SELECT step_id,system_id,module_id,status,attempt,started_at,finished_at,
+                       duration_ms,message,outputs
+                FROM platform_step_executions
+                WHERE project_id=%s AND job_id=%s
+                ORDER BY started_at,step_id,attempt
+                """,(project_id,job_id)
+            ).fetchall())
+
+    def list_defects(self, project_id: str, actor_id: str) -> list[dict[str, Any]]:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, {"PROJECT_ADMIN","TEST_LEAD","TESTER","VIEWER","OWNER","ADMIN"})
+            return list(conn.execute(
+                """
+                SELECT defect_id,title,severity,category,status,created_at,updated_at
+                FROM platform_defects WHERE project_id=%s
+                ORDER BY created_at DESC LIMIT 500
+                """,(project_id,)
+            ).fetchall())
