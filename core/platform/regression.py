@@ -31,7 +31,10 @@ def select_regression_cases(change: dict[str, Any],
     impact_scenarios: set[str] = set()
     impact_systems: set[str] = set()
     impact_modules: set[tuple[str, str]] = set()
-    reasons_by_case: dict[str, list[str]] = defaultdict(list)
+    impact_pages: set[tuple[str, str]] = set()
+    impact_targets: set[tuple[str, str, str]] = set()
+    impact_api_contracts: set[str] = set()
+    impact_data_schemas: set[str] = set()
 
     if change_type == "requirement":
         impact_requirements.add(changed_id)
@@ -46,11 +49,26 @@ def select_regression_cases(change: dict[str, Any],
         if not system_id:
             raise ValueError("A module change requires system_id.")
         impact_modules.add((system_id, changed_id))
-    elif change_type in {"profile", "page", "semantic_target", "api_contract", "data_schema"}:
+    elif change_type == "profile":
         system_id = str(change.get("system_id") or "")
         if not system_id:
-            raise ValueError(f"{change_type} change requires system_id.")
+            raise ValueError("profile change requires system_id.")
         impact_systems.add(system_id)
+    elif change_type == "page":
+        system_id = str(change.get("system_id") or "")
+        if not system_id:
+            raise ValueError("page change requires system_id.")
+        impact_pages.add((system_id, changed_id))
+    elif change_type == "semantic_target":
+        system_id = str(change.get("system_id") or "")
+        page_id = str(change.get("page_id") or "")
+        if not system_id or not page_id:
+            raise ValueError("semantic_target change requires system_id and page_id.")
+        impact_targets.add((system_id, page_id, changed_id))
+    elif change_type == "api_contract":
+        impact_api_contracts.add(changed_id)
+    elif change_type == "data_schema":
+        impact_data_schemas.add(changed_id)
     else:
         raise ValueError(f"Unsupported change type: {change_type}.")
 
@@ -71,6 +89,10 @@ def select_regression_cases(change: dict[str, Any],
         }
         api_refs = set(map(str, case.get("api_contract_ids") or []))
         data_refs = set(map(str, case.get("data_schema_ids") or []))
+        page_refs = {
+            (str(item.get("system_id") or ""), str(item.get("page_id") or ""))
+            for item in case.get("pages") or []
+        }
         reasons = []
         if req_ids & impact_requirements:
             reasons.append("linked_requirement_changed")
@@ -80,17 +102,15 @@ def select_regression_cases(change: dict[str, Any],
             reasons.append("uses_changed_system")
         if modules & impact_modules:
             reasons.append("uses_changed_module")
-        if change_type == "semantic_target":
-            target = (
-                str(change.get("system_id") or ""),
-                str(change.get("page_id") or ""),
-                changed_id,
-            )
-            if target in target_refs:
-                reasons.append("uses_changed_semantic_target")
-        if change_type == "api_contract" and changed_id in api_refs:
+        if target_refs & impact_targets:
+            reasons.append("uses_changed_semantic_target")
+        if page_refs & impact_pages or any(
+            (system_id, page_id) in impact_pages for system_id, page_id, _ in target_refs
+        ):
+            reasons.append("uses_changed_page")
+        if api_refs & impact_api_contracts:
             reasons.append("uses_changed_api_contract")
-        if change_type == "data_schema" and changed_id in data_refs:
+        if data_refs & impact_data_schemas:
             reasons.append("uses_changed_data_schema")
         if reasons:
             selected.append({
@@ -114,4 +134,6 @@ def select_regression_cases(change: dict[str, Any],
         "impact_requirement_ids": sorted(impact_requirements),
         "impact_scenario_ids": sorted(impact_scenarios),
         "impact_system_ids": sorted(impact_systems),
+        "impact_page_refs": sorted([list(item) for item in impact_pages]),
+        "impact_target_refs": sorted([list(item) for item in impact_targets]),
     }
