@@ -3,7 +3,7 @@
 ## Implemented on feat/multi-system-e2e-platform
 
 ### Domain and tenancy
-- Multi-system, module and environment topology contracts.
+- Multi-system, module and environment topology contracts, with project-scoped composite keys to isolate identical system/module/environment IDs across projects.
 - PostgreSQL workspace/project membership repository with project roles and scoped operations.
 - System/module/environment registry writes with HTTPS and allowlisted-host checks.
 - External secret references only; raw credentials are not accepted in topology.
@@ -25,9 +25,13 @@
 
 ### Workflow and execution
 - Workflow domain contracts, DAG validation and topological execution.
-- Cross-system workflow execution with bounded concurrency, conditions, explicit data handoff and idempotent-only retry.
+- Cross-system workflow execution with bounded concurrency, conditions, explicit test-data/step-output handoff and idempotent-only retry.
+- Immutable workflow/profile version pinning and per-job environment connection snapshots.
+- Durable per-step execution history (status, attempt, duration, message and output-key metadata); output values are deliberately not copied into execution logs.
 - Asynchronous Playwright sessions with isolated browser contexts per system; UI adapter reuses the existing verified semantic target registry.
 - REST API adapter with host allowlist, redirect blocking, secret references, response assertions and data-minimized outputs.
+- Cross-system reconciliation adapter for exact, normalized, set and explicit numeric-tolerance comparisons.
+- Pluggable message/event adapter for registered event readers (connector implementation is injected).
 - Read-only database adapter with named query catalog, transaction read-only guard, statement timeout and explicit output-column projection.
 - PostgreSQL durable job queue with SKIP LOCKED claiming, worker leases, heartbeat and job events.
 - Worker and workflow-job handler with async adapter lifecycle cleanup.
