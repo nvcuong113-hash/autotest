@@ -51,6 +51,8 @@ class RestAPIAdapter:
     @staticmethod
     def build_url(connection: APIConnection, path: str, query: dict[str, Any] | None = None) -> str:
         base = urlparse(connection.base_url)
+        if base.username or base.password:
+            raise PlatformValidationError("Do not embed credentials in API base_url.")
         if base.scheme != "https" and base.hostname not in {"localhost", "127.0.0.1"}:
             raise PlatformValidationError("API connection must use HTTPS outside localhost.")
         if base.hostname not in connection.allowed_hosts:
@@ -75,8 +77,16 @@ class RestAPIAdapter:
             return StepResult(step.step_id, ExecutionStatus.BLOCKED, message="Write API execution is disabled for this job.")
         try:
             url = self.build_url(connection, str(inputs.get("path") or ""), inputs.get("query"))
+            forbidden_headers = {"authorization", "proxy-authorization", "cookie", "host", "connection"}
+            if any(str(key).lower() in forbidden_headers for key in connection.default_headers):
+                raise PlatformValidationError("Authentication/transport headers must be injected through secret_ref, not default_headers.")
+            supplied_headers = inputs.get("headers") or {}
+            if not isinstance(supplied_headers, dict):
+                raise PlatformValidationError("API headers must be an object.")
+            if any(str(key).lower() in forbidden_headers for key in supplied_headers):
+                raise PlatformValidationError("Workflow cannot override authentication or transport headers.")
             headers = dict(connection.default_headers)
-            headers.update({str(k): str(v) for k, v in (inputs.get("headers") or {}).items()})
+            headers.update({str(k): str(v) for k, v in supplied_headers.items()})
             if connection.secret_ref:
                 if self.secret_resolver is None:
                     return StepResult(step.step_id, ExecutionStatus.BLOCKED, message="Secret provider is not configured.")
