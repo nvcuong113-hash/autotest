@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS platform_scenario_requirements (
     project_id TEXT NOT NULL REFERENCES platform_projects(project_id),
     scenario_id TEXT NOT NULL,
     requirement_id TEXT NOT NULL,
-    PRIMARY KEY (scenario_id, requirement_id),
+    PRIMARY KEY (project_id, scenario_id, requirement_id),
     FOREIGN KEY (project_id, scenario_id) REFERENCES platform_scenarios(project_id, scenario_id),
     FOREIGN KEY (project_id, requirement_id) REFERENCES platform_requirements(project_id, requirement_id)
 );
