@@ -1312,6 +1312,6 @@ with tab_report:
             file_name=f"autotest-cases-{pid}.json", mime="application/json")
 
 with tab_platform:
-    render_platform_ui(project)
+    render_platform_ui(project, requirements)
 
 st.caption("AutoTest MVP · Rà soát yêu cầu và Test Case trước khi sử dụng kết quả kiểm thử.")
