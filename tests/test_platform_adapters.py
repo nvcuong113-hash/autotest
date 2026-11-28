@@ -336,3 +336,62 @@ def test_workflow_job_handler_closes_async_adapter_runtime():
     }))
     assert result["status"] == "PASSED"
     assert closed["value"] is True
+
+
+def test_reconciliation_adapter_compares_cross_system_values_and_tolerances():
+    import asyncio
+    from core.platform.adapters.reconciliation import ReconciliationAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+    adapter = ReconciliationAdapter()
+    step = StepSpec(
+        step_id="reconcile", system_id="bank", module_id="ccm",
+        adapter="assertion", action="reconcile",
+        inputs={"comparisons": [
+            {"name": "reference", "left": "BG-001", "right": "BG-001", "operation": "equals"},
+            {"name": "amount", "left": "100.00", "right": "100.01",
+             "operation": "numeric_tolerance", "tolerance": "0.02"},
+        ]},
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.PASSED
+    assert result.outputs["passed_count"] == 2
+
+def test_reconciliation_adapter_fails_on_cross_system_mismatch_and_requires_tolerance():
+    import asyncio
+    from core.platform.adapters.reconciliation import ReconciliationAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+    adapter = ReconciliationAdapter()
+    step = StepSpec(
+        step_id="reconcile", system_id="bank", module_id="ccm",
+        adapter="assertion", action="reconcile",
+        inputs={"comparisons": [
+            {"name": "status", "left": "PENDING", "right": "APPROVED", "operation": "equals"}
+        ]},
+    )
+    assert asyncio.run(adapter.execute(step, {})).status == ExecutionStatus.FAILED
+    missing_tolerance = StepSpec(
+        step_id="reconcile", system_id="bank", module_id="ccm",
+        adapter="assertion", action="reconcile",
+        inputs={"left": "1", "right": "1.001", "operation": "numeric_tolerance"},
+    )
+    assert asyncio.run(adapter.execute(missing_tolerance, {})).status == ExecutionStatus.BLOCKED
+
+def test_message_adapter_uses_registered_reader_and_validates_event():
+    import asyncio
+    from core.platform.adapters.message import MessageEventAdapter
+    from core.platform.contracts import ExecutionStatus, StepSpec
+    adapter = MessageEventAdapter({
+        "guarantee.events": lambda criteria: {
+            "type": "GuaranteeIssued",
+            "data": {"reference": criteria["correlation_id"], "status": "ISSUED"},
+        }
+    })
+    step = StepSpec(
+        step_id="event", system_id="bank", module_id="ccm",
+        adapter="message", action="consume",
+        inputs={"channel": "guarantee.events", "criteria": {"correlation_id": "BG-001"}},
+        assertions=({"path": "data.status", "equals": "ISSUED"},),
+    )
+    result = asyncio.run(adapter.execute(step, {}))
+    assert result.status == ExecutionStatus.PASSED
+    assert result.outputs["correlation_id_present"] is True
