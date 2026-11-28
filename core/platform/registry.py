@@ -1,12 +1,13 @@
 from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
-from core.platform.contracts import PlatformValidationError
+from core.platform.contracts import PlatformValidationError, assert_no_embedded_secrets
 
 def validate_topology(topology: dict[str, Any]) -> dict[str, Any]:
     """Validate multi-system/module topology and environment-specific endpoints."""
     if not isinstance(topology, dict):
         raise PlatformValidationError("Topology must be an object.")
+    assert_no_embedded_secrets(topology)
     systems, environments = topology.get("systems"), topology.get("environments")
     if not isinstance(systems, list) or not systems:
         raise PlatformValidationError("Declare at least one system.")
