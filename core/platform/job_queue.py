@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import uuid
 from typing import Any, Callable
 
 _TERMINAL = {"PASSED", "FAILED", "CANCELLED"}
@@ -144,6 +145,70 @@ class PostgresJobQueue:
         with self.connection_factory() as conn:
             row = conn.execute("SELECT * FROM platform_jobs WHERE job_id=%s", (job_id,)).fetchone()
             return dict(row) if row else None
+
+    def start_step_execution(self, job_id: str, project_id: str,
+                             event: dict[str, Any]) -> None:
+        step_id = str(event.get("step_id") or "")
+        system_id = str(event.get("system_id") or "")
+        module_id = str(event.get("module_id") or "")
+        attempt = int(event.get("attempt") or 1)
+        if not all((step_id, system_id, module_id)) or attempt < 1:
+            raise ValueError("Step execution requires step, system, module and positive attempt.")
+        with self.connection_factory() as conn:
+            conn.execute(
+                """
+                INSERT INTO platform_step_executions(
+                    execution_id,job_id,project_id,step_id,system_id,module_id,
+                    status,attempt,started_at,outputs
+                ) VALUES (%s,%s,%s,%s,%s,%s,'RUNNING',%s,NOW(),'{}'::jsonb)
+                ON CONFLICT(job_id,step_id,attempt) DO UPDATE SET
+                    status='RUNNING',started_at=NOW(),finished_at=NULL,
+                    duration_ms=NULL,message='',outputs='{}'::jsonb
+                """,
+                (str(uuid.uuid4()), job_id, project_id, step_id, system_id, module_id, attempt),
+            )
+
+    def finish_step_execution(self, job_id: str, project_id: str,
+                              event: dict[str, Any]) -> None:
+        step_id = str(event.get("step_id") or "")
+        system_id = str(event.get("system_id") or "")
+        module_id = str(event.get("module_id") or "")
+        status = str(event.get("status") or "BLOCKED").upper()
+        attempt = max(0, int(event.get("attempt") or 0))
+        if not all((step_id, system_id, module_id)):
+            raise ValueError("Step result requires step, system and module.")
+        allowed = {"PASSED", "FAILED", "BLOCKED", "SKIPPED", "CANCELLED"}
+        if status not in allowed:
+            status = "BLOCKED"
+        # Persist only output field names, never values. Values may include customer,
+        # account or other confidential business data. Actual evidence lives separately.
+        summary = {
+            "output_keys": sorted(map(str, event.get("output_keys") or []))[:100],
+            "evidence_types": sorted({
+                str(item.get("type") or item.get("evidence_type") or "")
+                for item in (event.get("evidence") or [])[:10]
+                if isinstance(item, dict)
+            }),
+        }
+        encoded = json.dumps(summary, ensure_ascii=False, allow_nan=False)
+        message = str(event.get("message") or "")[:500]
+        with self.connection_factory() as conn:
+            conn.execute(
+                """
+                INSERT INTO platform_step_executions(
+                    execution_id,job_id,project_id,step_id,system_id,module_id,
+                    status,attempt,started_at,finished_at,duration_ms,message,outputs
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,NOW(),NOW(),%s,%s,%s::jsonb)
+                ON CONFLICT(job_id,step_id,attempt) DO UPDATE SET
+                    status=EXCLUDED.status,finished_at=NOW(),
+                    duration_ms=EXCLUDED.duration_ms,message=EXCLUDED.message,
+                    outputs=EXCLUDED.outputs
+                """,
+                (
+                    str(uuid.uuid4()), job_id, project_id, step_id, system_id, module_id,
+                    status, attempt, int(event.get("duration_ms") or 0), message, encoded,
+                ),
+            )
 
     @staticmethod
     def _event(conn: Any, job_id: str, event_type: str,
