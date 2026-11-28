@@ -11,7 +11,7 @@ import streamlit as st
 from core.ai_provider import get_ai_status
 from core.pg_db import connect
 from core.platform.ai_planner import draft_workflow
-from core.platform.contracts import PlatformValidationError, WorkflowSpec
+from core.platform.contracts import PlatformValidationError, WorkflowSpec, assert_no_embedded_secrets
 from core.platform.job_queue import PostgresJobQueue
 from core.platform.quality import summarize_quality
 from core.platform.repository import PlatformRepository
@@ -572,6 +572,7 @@ def _render_execution(repo: PlatformRepository, project_id: str, actor: str,
             context=json.loads(context_json)
             if not isinstance(context,dict):
                 raise ValueError("Test context phải là JSON object.")
+            assert_no_embedded_secrets(context)
             queue=PostgresJobQueue(connect)
             job=repo.enqueue_approved_workflow(
                 project_id,actor,str(workflow["workflow_id"]),int(workflow["version"]),
