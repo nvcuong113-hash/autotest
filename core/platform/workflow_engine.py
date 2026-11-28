@@ -52,6 +52,14 @@ def _resolve(value: Any, context: dict[str, Any]) -> Any:
         return [_resolve(child, context) for child in value]
     if not isinstance(value, str):
         return value
+    if value.startswith("$" + "{data.") and value.endswith("}"):
+        parts = value[2:-1].split(".")
+        if len(parts) != 2 or parts[0] != "data":
+            raise PlatformValidationError(f"Invalid test-data reference: {value}.")
+        data = context.get("data", {})
+        if parts[1] not in data:
+            raise PlatformValidationError(f"Missing test-data field: {value}.")
+        return data[parts[1]]
     if value.startswith("$" + "{steps.") and value.endswith("}"):
         parts = value[2:-1].split(".")
         if len(parts) != 4 or parts[0] != "steps" or parts[2] != "outputs":
