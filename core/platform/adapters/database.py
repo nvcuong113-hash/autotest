@@ -13,10 +13,12 @@ class ReadOnlyDatabaseAdapter:
     provider. The AI/workflow may select query_id but cannot submit arbitrary SQL.
     """
     def __init__(self, connection_factory: Callable[[str], Any],
-                 query_catalog: dict[str, str], row_limit: int = 500):
+                 query_catalog: dict[str, str], row_limit: int = 500,
+                 statement_timeout_ms: int = 5000):
         self.connection_factory = connection_factory
         self.query_catalog = dict(query_catalog)
         self.row_limit = max(1, min(int(row_limit), 5000))
+        self.statement_timeout_ms = max(100, min(int(statement_timeout_ms), 60000))
 
     @staticmethod
     def validate_query(sql: str) -> None:
@@ -43,6 +45,10 @@ class ReadOnlyDatabaseAdapter:
             connection = self.connection_factory(step.system_id)
             try:
                 cursor = connection.cursor()
+                # Force the transaction read-only at the database session level,
+                # in addition to validating the pre-approved query text.
+                cursor.execute("SET TRANSACTION READ ONLY")
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)", (str(self.statement_timeout_ms),))
                 cursor.execute(sql, params)
                 columns = [item[0] for item in (cursor.description or [])]
                 rows = cursor.fetchmany(self.row_limit)
@@ -58,6 +64,9 @@ class ReadOnlyDatabaseAdapter:
         output_columns = step.inputs.get("output_columns") or []
         if output_columns and not set(output_columns).issubset(set(columns)):
             return StepResult(step.step_id, ExecutionStatus.BLOCKED, message="Requested output_columns are not in the approved query result.")
+        sensitive_markers = ("password", "token", "secret", "credential", "authorization", "ssn")
+        if any(any(marker in str(column).lower() for marker in sensitive_markers) for column in output_columns):
+            return StepResult(step.step_id, ExecutionStatus.BLOCKED, message="Sensitive columns cannot be exported to workflow context.")
         # Do not export whole database rows by default. Only explicitly selected columns
         # can be handed to downstream workflow steps.
         selected_rows = (
