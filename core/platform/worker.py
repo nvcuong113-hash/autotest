@@ -79,13 +79,17 @@ class QueueWorker:
 
 
 class _QueueObserver:
-    def __init__(self, queue: Any, job_id: str):
-        self.queue, self.job_id = queue, job_id
+    def __init__(self, queue: Any, job_id: str, project_id: str):
+        self.queue, self.job_id, self.project_id = queue, job_id, project_id
 
     def on_event(self, event: dict[str, Any]) -> None:
         event_type = str(event.get("event") or "WORKFLOW_EVENT")
         detail = {key: value for key, value in event.items() if key != "event"}
         self.queue.record_event(self.job_id, event_type.upper(), detail)
+        if event_type == "step_started":
+            self.queue.start_step_execution(self.job_id, self.project_id, detail)
+        elif event_type in {"step_finished", "step_skipped"}:
+            self.queue.finish_step_execution(self.job_id, self.project_id, detail)
 
 
 class AdapterRuntime:
@@ -128,7 +132,9 @@ class WorkflowJobHandler:
             raise TypeError("adapter_factory must return a dict or AdapterRuntime.")
         engine = WorkflowEngine(
             adapters,
-            observer=_QueueObserver(self.queue, str(job["job_id"])),
+            observer=_QueueObserver(
+                self.queue, str(job["job_id"]), str(job["project_id"])
+            ),
         )
         modules = {
             system["system_id"]: {module["module_id"] for module in system.get("modules", [])}
