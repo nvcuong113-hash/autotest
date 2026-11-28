@@ -16,20 +16,21 @@ class ExecutionStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 _ALLOWED_ADAPTERS = {"ui", "api", "database", "wait", "assertion", "message"}
-_FORBIDDEN_KEYS = {"password", "passwd", "secret", "token", "api_key", "authorization", "access_token", "refresh_token", "client_secret"}
+_FORBIDDEN_MARKERS = ("password", "passwd", "secret", "token", "api_key", "apikey", "authorization", "cookie")
 
-def _reject_secrets(value: Any, path: str = "value") -> None:
+def assert_no_embedded_secrets(value: Any, path: str = "value") -> None:
     if isinstance(value, dict):
         for key, child in value.items():
             normalized = str(key).strip().lower().replace("-", "_")
-            if normalized in _FORBIDDEN_KEYS:
+            is_secret_ref = normalized in {"secret_ref", "secret_reference"}
+            if not is_secret_ref and any(marker in normalized for marker in _FORBIDDEN_MARKERS):
                 raise PlatformValidationError(
                     f"Do not store secrets directly at {path}.{key}; use a secret_ref."
                 )
-            _reject_secrets(child, f"{path}.{key}")
+            assert_no_embedded_secrets(child, f"{path}.{key}")
     elif isinstance(value, list):
         for index, child in enumerate(value):
-            _reject_secrets(child, f"{path}[{index}]")
+            assert_no_embedded_secrets(child, f"{path}[{index}]")
 
 @dataclass(frozen=True)
 class StepSpec:
@@ -52,7 +53,7 @@ class StepSpec:
     def from_dict(cls, data: dict[str, Any]) -> "StepSpec":
         if not isinstance(data, dict):
             raise PlatformValidationError("Workflow step must be an object.")
-        _reject_secrets(data)
+        assert_no_embedded_secrets(data)
         required = ("step_id", "system_id", "module_id", "adapter", "action")
         missing = [key for key in required if not str(data.get(key) or "").strip()]
         if missing:
