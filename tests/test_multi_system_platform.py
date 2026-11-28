@@ -145,3 +145,47 @@ def test_requirement_coverage_reports_uncovered_requirements_and_orphan_cases():
     assert result["coverage_percent"] == 50
     assert result["uncovered_requirement_ids"] == ["R2"]
     assert result["orphan_test_case_ids"] == ["TC-ORPHAN"]
+
+
+def test_synthetic_test_data_is_deterministic_and_uses_reserved_email_domain():
+    from core.platform.test_data import generate_test_data
+    fields = [
+        {"name": "customer_ref", "type": "uuid", "required": True},
+        {"name": "contact_email", "type": "email", "required": True},
+        {"name": "amount", "type": "decimal", "min": "100.00", "max": "500.00", "scale": 2},
+        {"name": "same_ref", "type": "reference", "from_field": "customer_ref"},
+    ]
+    first = generate_test_data(fields, "suite-run-001")
+    second = generate_test_data(fields, "suite-run-001")
+    assert first == second
+    assert first["contact_email"].endswith("@example.test")
+    assert first["same_ref"] == first["customer_ref"]
+
+def test_synthetic_test_data_rejects_circular_dependencies():
+    from core.platform.test_data import generate_test_data
+    with pytest.raises(PlatformValidationError):
+        generate_test_data([
+            {"name": "a", "type": "reference", "from_field": "b"},
+            {"name": "b", "type": "reference", "from_field": "a"},
+        ], "seed")
+
+def test_workflow_resolves_data_dictionary_and_step_outputs():
+    class Adapter:
+        async def execute(self, step, context):
+            if step.step_id == "first":
+                assert step.inputs["customer"] == "CUST-001"
+                return StepResult(step.step_id, ExecutionStatus.PASSED, outputs={"reference": "BG-001"})
+            assert step.inputs["reference"] == "BG-001"
+            return StepResult(step.step_id, ExecutionStatus.PASSED)
+    plan = WorkflowSpec.from_dict({
+        "workflow_id": "data-handoff", "project_id": "p", "name": "Data handoff",
+        "steps": [
+            {"step_id": "first", "system_id": "erp", "module_id": "sales", "adapter": "api",
+             "action": "create", "inputs": {"customer": "$" + "{data.customer_id}"}},
+            {"step_id": "second", "system_id": "bank", "module_id": "ccm", "adapter": "api",
+             "action": "submit", "depends_on": ["first"],
+             "inputs": {"reference": "$" + "{steps.first.outputs.reference}"}},
+        ],
+    })
+    result = asyncio.run(WorkflowEngine({"api": Adapter()}).run(plan, initial_context={"data": {"customer_id": "CUST-001"}}))
+    assert result.status == ExecutionStatus.PASSED
