@@ -340,3 +340,242 @@ class PlatformRepository:
             workflow_id=workflow_id, payload={"workflow": definition, "context": context or {}},
             priority=priority, idempotency_key=idempotency_key, requested_by=actor_id,
         )
+
+
+    def save_source_document(self, project_id: str, actor_id: str, document_id: str,
+                             filename: str, content_type: str, object_uri: str,
+                             sha256: str, confidentiality: str = "INTERNAL",
+                             metadata: dict[str, Any] | None = None) -> None:
+        import re
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", sha256):
+            raise ValueError("sha256 must be a 64-character hexadecimal digest.")
+        if not object_uri.strip() or not filename.strip():
+            raise ValueError("Source document needs filename and object_uri.")
+        classification = confidentiality.upper()
+        if classification not in {"PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"}:
+            raise ValueError("Unsupported document confidentiality.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, EXECUTE)
+            conn.execute(
+                """
+                INSERT INTO platform_source_documents(
+                    document_id,project_id,filename,content_type,object_uri,sha256,
+                    confidentiality,metadata,uploaded_by
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)
+                """,
+                (document_id, project_id, filename, content_type or "application/octet-stream",
+                 object_uri, sha256.lower(), classification,
+                 json.dumps(metadata or {}, ensure_ascii=False), actor_id),
+            )
+
+    def save_requirement_version(self, project_id: str, actor_id: str,
+                                 requirement_key: str, title: str, description: str,
+                                 source_document_id: str = "", source_ref: str = "",
+                                 actor: str = "", business_rules: list[str] | None = None,
+                                 acceptance_criteria: list[str] | None = None,
+                                 evidence: dict[str, Any] | None = None) -> str:
+        requirement_id = str(uuid.uuid4())
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            if source_document_id and not conn.execute(
+                "SELECT 1 FROM platform_source_documents WHERE project_id=%s AND document_id=%s",
+                (project_id, source_document_id)
+            ).fetchone():
+                raise PlatformValidationError("Source document does not belong to this project.")
+            latest = conn.execute(
+                "SELECT COALESCE(MAX(version),0) AS version FROM platform_requirements WHERE project_id=%s AND requirement_key=%s",
+                (project_id, requirement_key)
+            ).fetchone()
+            version = int(latest["version"]) + 1
+            conn.execute(
+                """
+                INSERT INTO platform_requirements(
+                    requirement_id,project_id,source_document_id,source_ref,title,description,
+                    actor,business_rules,acceptance_criteria,version,requirement_key,status,evidence
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,'DRAFT',%s::jsonb)
+                """,
+                (requirement_id, project_id, source_document_id or None, source_ref,
+                 title, description, actor,
+                 json.dumps(business_rules or [], ensure_ascii=False),
+                 json.dumps(acceptance_criteria or [], ensure_ascii=False),
+                 version, requirement_key,
+                 json.dumps(evidence or {}, ensure_ascii=False)),
+            )
+            if source_document_id:
+                conn.execute(
+                    """
+                    INSERT INTO platform_requirement_documents(project_id,requirement_id,document_id,source_ref)
+                    VALUES (%s,%s,%s,%s)
+                    """,
+                    (project_id, requirement_id, source_document_id, source_ref),
+                )
+        return requirement_id
+
+    def approve_requirement(self, project_id: str, actor_id: str, requirement_id: str) -> None:
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            row = conn.execute(
+                """
+                UPDATE platform_requirements SET status='APPROVED'
+                WHERE project_id=%s AND requirement_id=%s AND status='DRAFT'
+                RETURNING requirement_id
+                """,
+                (project_id, requirement_id),
+            ).fetchone()
+            if not row:
+                raise PlatformValidationError("Draft requirement not found in this project.")
+
+    def save_scenario(self, project_id: str, actor_id: str, scenario: dict[str, Any]) -> str:
+        scenario_id = str(scenario.get("scenario_id") or uuid.uuid4())
+        requirement_ids = list(dict.fromkeys(map(str, scenario.get("requirement_ids") or [])))
+        if not requirement_ids:
+            raise PlatformValidationError("Scenario must reference at least one requirement.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            for requirement_id in requirement_ids:
+                if not conn.execute(
+                    "SELECT 1 FROM platform_requirements WHERE project_id=%s AND requirement_id=%s",
+                    (project_id, requirement_id)
+                ).fetchone():
+                    raise PlatformValidationError(f"Requirement {requirement_id} is outside this project.")
+            conn.execute(
+                """
+                INSERT INTO platform_scenarios(
+                    scenario_id,project_id,name,objective,scenario_type,version
+                ) VALUES (%s,%s,%s,%s,%s,%s)
+                """,
+                (scenario_id, project_id, str(scenario.get("title") or scenario.get("name") or ""),
+                 str(scenario.get("objective") or ""), str(scenario.get("scenario_type") or "functional"),
+                 int(scenario.get("version", 1))),
+            )
+            for requirement_id in requirement_ids:
+                conn.execute(
+                    """
+                    INSERT INTO platform_scenario_requirements(project_id,scenario_id,requirement_id)
+                    VALUES (%s,%s,%s)
+                    """,
+                    (project_id, scenario_id, requirement_id),
+                )
+        return scenario_id
+
+    def save_test_case(self, project_id: str, actor_id: str, case: dict[str, Any],
+                       version: int = 1) -> str:
+        test_case_id = str(uuid.uuid4())
+        requirement_ids = list(dict.fromkeys(map(str, case.get("requirement_ids") or (
+            [case["req_key"]] if case.get("req_key") else []
+        ))))
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            scenario_id = str(case.get("scenario_id") or "") or None
+            if scenario_id and not conn.execute(
+                "SELECT 1 FROM platform_scenarios WHERE project_id=%s AND scenario_id=%s",
+                (project_id, scenario_id)
+            ).fetchone():
+                raise PlatformValidationError("Scenario does not belong to this project.")
+            for requirement_id in requirement_ids:
+                if not conn.execute(
+                    "SELECT 1 FROM platform_requirements WHERE project_id=%s AND requirement_id=%s",
+                    (project_id, requirement_id)
+                ).fetchone():
+                    raise PlatformValidationError(f"Requirement {requirement_id} is outside this project.")
+            case_key = str(case.get("case_key") or "").strip()
+            title = str(case.get("title") or "").strip()
+            if not case_key or not title:
+                raise ValueError("Test case requires case_key and title.")
+            definition = {key: value for key, value in case.items()
+                          if key not in {"case_key", "title", "test_type", "priority"}}
+            conn.execute(
+                """
+                INSERT INTO platform_test_cases(
+                    test_case_id,project_id,scenario_id,case_key,title,test_type,priority,version,definition
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                """,
+                (test_case_id, project_id, scenario_id, case_key, title,
+                 str(case.get("test_type") or "FUNCTIONAL"),
+                 str(case.get("priority") or "MEDIUM").upper(), int(version),
+                 json.dumps(definition, ensure_ascii=False)),
+            )
+            for requirement_id in requirement_ids:
+                conn.execute(
+                    """
+                    INSERT INTO platform_test_case_requirements(project_id,test_case_id,requirement_id)
+                    VALUES (%s,%s,%s)
+                    """,
+                    (project_id, test_case_id, requirement_id),
+                )
+        return test_case_id
+
+    def save_synthetic_dataset(self, project_id: str, actor_id: str, name: str,
+                                seed: str, fields: list[dict[str, Any]],
+                                record_count: int = 1) -> str:
+        from core.platform.test_data import generate_test_data
+        if not 1 <= int(record_count) <= 1000:
+            raise ValueError("record_count must be between 1 and 1000.")
+        dataset_id = str(uuid.uuid4())
+        records = [
+            generate_test_data(fields, f"{seed}:{index}")
+            for index in range(record_count)
+        ]
+        schema = {"fields": fields, "generator": "deterministic_synthetic_v1"}
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            conn.execute(
+                """
+                INSERT INTO platform_test_data_sets(
+                    dataset_id,project_id,name,seed,data_type,status,schema_definition,created_by
+                ) VALUES (%s,%s,%s,%s,'SYNTHETIC','DRAFT',%s::jsonb,%s)
+                """,
+                (dataset_id, project_id, name, seed,
+                 json.dumps(schema, ensure_ascii=False), actor_id),
+            )
+            for index, record in enumerate(records, start=1):
+                conn.execute(
+                    """
+                    INSERT INTO platform_test_data_records(dataset_id,record_key,record_data)
+                    VALUES (%s,%s,%s::jsonb)
+                    """,
+                    (dataset_id, f"DATA-{index:04d}", json.dumps(record, ensure_ascii=False)),
+                )
+        return dataset_id
+
+    def create_defect(self, project_id: str, actor_id: str, defect: dict[str, Any]) -> str:
+        defect_id = str(uuid.uuid4())
+        severity = str(defect.get("severity") or "MEDIUM").upper()
+        category = str(defect.get("category") or "UNKNOWN").upper()
+        if severity not in {"CRITICAL", "HIGH", "MEDIUM", "LOW"}:
+            raise ValueError("Unsupported defect severity.")
+        if category not in {"APPLICATION", "DATA", "ENVIRONMENT", "TEST_DESIGN", "LOCATOR", "TIMEOUT", "FLAKY", "UNKNOWN"}:
+            raise ValueError("Unsupported defect category.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, EXECUTE)
+            conn.execute(
+                """
+                INSERT INTO platform_defects(
+                    defect_id,project_id,job_id,test_case_id,requirement_id,title,description,
+                    severity,category,evidence,ai_hypotheses
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)
+                """,
+                (defect_id, project_id, defect.get("job_id"), defect.get("test_case_id"),
+                 defect.get("requirement_id"), str(defect.get("title") or ""),
+                 str(defect.get("description") or ""), severity, category,
+                 json.dumps(defect.get("evidence") or [], ensure_ascii=False),
+                 json.dumps(defect.get("ai_hypotheses") or [], ensure_ascii=False)),
+            )
+        return defect_id
+
+    def update_defect_status(self, project_id: str, actor_id: str,
+                             defect_id: str, status: str) -> None:
+        new_status = status.upper()
+        if new_status not in {"OPEN", "TRIAGED", "IN_PROGRESS", "FIXED", "RETEST", "CLOSED", "REJECTED"}:
+            raise ValueError("Unsupported defect status.")
+        with self.connection_factory() as conn:
+            _authorize(conn, project_id, actor_id, TEST_DESIGN)
+            row = conn.execute(
+                """
+                UPDATE platform_defects SET status=%s,updated_at=NOW()
+                WHERE project_id=%s AND defect_id=%s RETURNING defect_id
+                """,
+                (new_status, project_id, defect_id),
+            ).fetchone()
+            if not row:
+                raise PlatformValidationError("Defect not found in this project.")
