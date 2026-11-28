@@ -140,11 +140,26 @@ CREATE TABLE IF NOT EXISTS platform_jobs (
     priority INTEGER NOT NULL DEFAULT 100,
     idempotency_key TEXT,
     requested_by TEXT,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 1,
+    worker_id TEXT,
+    heartbeat_at TIMESTAMPTZ,
+    lease_expires_at TIMESTAMPTZ,
     queued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     summary JSONB NOT NULL DEFAULT '{}'::jsonb,
     UNIQUE (project_id, idempotency_key)
+);
+
+
+CREATE TABLE IF NOT EXISTS platform_job_events (
+    event_id BIGSERIAL PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES platform_jobs(job_id),
+    event_type TEXT NOT NULL,
+    detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS platform_step_executions (
@@ -189,6 +204,8 @@ CREATE TABLE IF NOT EXISTS platform_audit_events (
 CREATE INDEX IF NOT EXISTS idx_platform_projects_workspace ON platform_projects(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_platform_systems_project ON platform_systems(project_id);
 CREATE INDEX IF NOT EXISTS idx_platform_jobs_queue ON platform_jobs(status, priority, queued_at);
+CREATE INDEX IF NOT EXISTS idx_platform_jobs_lease ON platform_jobs(status, lease_expires_at);
+CREATE INDEX IF NOT EXISTS idx_platform_job_events_job ON platform_job_events(job_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_platform_steps_job ON platform_step_executions(job_id, step_id);
 CREATE INDEX IF NOT EXISTS idx_platform_evidence_job ON platform_evidence(job_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_platform_requirements_project ON platform_requirements(project_id);
