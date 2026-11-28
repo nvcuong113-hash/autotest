@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request, HTTPRedirectHandler, build_opener
 from core.platform.contracts import ExecutionStatus, StepResult, StepSpec, PlatformValidationError
 
 @dataclass(frozen=True)
@@ -16,6 +16,10 @@ class APIConnection:
     secret_ref: str = ""
     secret_header: str = "Authorization"
     secret_prefix: str = "Bearer "
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, new_url):
+        return None
 
 class RestAPIAdapter:
     """REST adapter with explicit host allowlist and externally resolved credentials."""
@@ -71,7 +75,7 @@ class RestAPIAdapter:
 
         def send() -> tuple[int, str]:
             try:
-                with urlopen(request, timeout=self.timeout_seconds) as response:
+                with build_opener(_NoRedirect).open(request, timeout=self.timeout_seconds) as response:
                     return response.status, response.read(2_000_000).decode("utf-8", errors="replace")
             except HTTPError as exc:
                 return exc.code, exc.read(2_000_000).decode("utf-8", errors="replace")
@@ -90,7 +94,7 @@ class RestAPIAdapter:
         return StepResult(
             step.step_id, ExecutionStatus.PASSED if passed else ExecutionStatus.FAILED,
             outputs={"status_code": status_code, "body": response_body},
-            evidence=[{"type": "api_exchange", "method": method, "url": url, "status_code": status_code}],
+            evidence=[{"type": "api_exchange", "method": method, "path": urlparse(url).path, "status_code": status_code}],
             message="" if passed else f"Expected HTTP {allowed}, received {status_code}.",
             retryable=status_code in {429, 502, 503, 504},
         )
