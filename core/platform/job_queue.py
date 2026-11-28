@@ -24,6 +24,10 @@ class PostgresJobQueue:
                 max_attempts: int = 1) -> dict[str, Any]:
         if not 1 <= int(max_attempts) <= 10:
             raise ValueError("max_attempts must be between 1 and 10.")
+        if (workflow_id is None) != (workflow_version is None):
+            raise ValueError("workflow_id and workflow_version must be provided together.")
+        if workflow_version is not None and int(workflow_version) < 1:
+            raise ValueError("workflow_version must be positive.")
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
         with self.connection_factory() as conn:
             row = conn.execute(
