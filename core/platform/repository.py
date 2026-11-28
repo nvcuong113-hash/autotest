@@ -29,6 +29,31 @@ def _authorize(conn: Any, project_id: str, actor_id: str, roles: set[str]) -> st
         raise PermissionError("User is not authorized for this project operation.")
     return role
 
+def _resolve_requirement_ids(conn: Any, project_id: str,
+                             references: list[str]) -> list[str]:
+    resolved = []
+    for reference in dict.fromkeys(map(str, references)):
+        row = conn.execute(
+            "SELECT requirement_id FROM platform_requirements WHERE project_id=%s AND requirement_id=%s AND status='APPROVED'",
+            (project_id, reference),
+        ).fetchone()
+        if not row:
+            row = conn.execute(
+                """
+                SELECT requirement_id FROM platform_requirements
+                WHERE project_id=%s AND requirement_key=%s AND status='APPROVED'
+                ORDER BY version DESC LIMIT 1
+                """,
+                (project_id, reference),
+            ).fetchone()
+        if not row:
+            raise PlatformValidationError(
+                f"Approved requirement reference not found in this project: {reference}."
+            )
+        resolved.append(str(row["requirement_id"]))
+    return resolved
+
+
 def validate_environment_url(base_url: str, allowed_hosts: list[str]) -> str:
     parsed = urlparse(str(base_url or "").strip())
     if parsed.username or parsed.password or parsed.scheme not in {"https", "http"} or not parsed.hostname:
@@ -482,17 +507,12 @@ class PlatformRepository:
 
     def save_scenario(self, project_id: str, actor_id: str, scenario: dict[str, Any]) -> str:
         scenario_id = str(scenario.get("scenario_id") or uuid.uuid4())
-        requirement_ids = list(dict.fromkeys(map(str, scenario.get("requirement_ids") or [])))
-        if not requirement_ids:
+        requirement_refs = list(dict.fromkeys(map(str, scenario.get("requirement_ids") or [])))
+        if not requirement_refs:
             raise PlatformValidationError("Scenario must reference at least one requirement.")
         with self.connection_factory() as conn:
             _authorize(conn, project_id, actor_id, TEST_DESIGN)
-            for requirement_id in requirement_ids:
-                if not conn.execute(
-                    "SELECT 1 FROM platform_requirements WHERE project_id=%s AND requirement_id=%s",
-                    (project_id, requirement_id)
-                ).fetchone():
-                    raise PlatformValidationError(f"Requirement {requirement_id} is outside this project.")
+            requirement_ids = _resolve_requirement_ids(conn, project_id, requirement_refs)
             conn.execute(
                 """
                 INSERT INTO platform_scenarios(
@@ -516,7 +536,7 @@ class PlatformRepository:
     def save_test_case(self, project_id: str, actor_id: str, case: dict[str, Any],
                        version: int = 1) -> str:
         test_case_id = str(uuid.uuid4())
-        requirement_ids = list(dict.fromkeys(map(str, case.get("requirement_ids") or (
+        requirement_refs = list(dict.fromkeys(map(str, case.get("requirement_ids") or (
             [case["req_key"]] if case.get("req_key") else []
         ))))
         with self.connection_factory() as conn:
@@ -527,12 +547,7 @@ class PlatformRepository:
                 (project_id, scenario_id)
             ).fetchone():
                 raise PlatformValidationError("Scenario does not belong to this project.")
-            for requirement_id in requirement_ids:
-                if not conn.execute(
-                    "SELECT 1 FROM platform_requirements WHERE project_id=%s AND requirement_id=%s",
-                    (project_id, requirement_id)
-                ).fetchone():
-                    raise PlatformValidationError(f"Requirement {requirement_id} is outside this project.")
+            requirement_ids = _resolve_requirement_ids(conn, project_id, requirement_refs) if requirement_refs else []
             case_key = str(case.get("case_key") or "").strip()
             title = str(case.get("title") or "").strip()
             if not case_key or not title:
