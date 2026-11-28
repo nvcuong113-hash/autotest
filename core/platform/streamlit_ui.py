@@ -330,6 +330,19 @@ def _render_topology(repo: PlatformRepository, project_id: str, actor: str,
         ], use_container_width=True, hide_index=True)
 
 
+    st.divider()
+    st.subheader("Phân quyền thành viên dự án")
+    with st.form("platform_membership_form"):
+        member_email=st.text_input("Email tài khoản đã đăng nhập OIDC")
+        member_role=st.selectbox("Vai trò",["VIEWER","TESTER","TEST_LEAD","PROJECT_ADMIN"])
+        if st.form_submit_button("Cấp / cập nhật quyền"):
+            try:
+                repo.grant_project_membership(project_id,actor,member_email.strip().lower(),member_role)
+                st.success("Đã cập nhật quyền thành viên.")
+            except Exception as exc:
+                st.error(f"Không cấp được quyền: {type(exc).__name__}: {exc}")
+
+
 
 def _render_requirements_scenarios(repo: PlatformRepository, project_id: str, actor: str,
                                    legacy_requirements: list[dict[str, Any]],
