@@ -8,3 +8,6 @@ font = "sans serif"
 
 [server]
 headless = true
+
+[secrets]
+files = [".streamlit/secrets.toml", "/etc/secrets/secrets.toml"]
