@@ -300,20 +300,38 @@ class PlatformRepository:
             definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
             workflow = WorkflowSpec.from_dict(definition)
             for step in workflow.steps:
-                if step.adapter == "ui" and step.target:
-                    page_id = str(step.inputs.get("page_id") or step.inputs.get("page") or "")
-                    verified = conn.execute(
+                if step.adapter == "ui":
+                    profile_version_id = workflow.profile_versions.get(step.system_id)
+                    if not profile_version_id:
+                        raise PlatformValidationError(
+                            f"Workflow does not pin an Application Profile version for UI system {step.system_id}."
+                        )
+                    approved_profile = conn.execute(
                         """
-                        SELECT 1 FROM platform_semantic_targets t
-                        JOIN platform_application_profiles p ON p.profile_version_id=t.profile_version_id
-                        WHERE t.project_id=%s AND t.system_id=%s AND t.page_id=%s AND t.target_id=%s
-                          AND t.verified=TRUE AND p.status='APPROVED'
-                        LIMIT 1
+                        SELECT 1 FROM platform_application_profiles
+                        WHERE project_id=%s AND system_id=%s AND profile_version_id=%s AND status='APPROVED'
                         """,
-                        (project_id, step.system_id, page_id, step.target)
+                        (project_id, step.system_id, profile_version_id)
                     ).fetchone()
-                    if not verified:
-                        raise PlatformValidationError(f"Unverified UI target: {step.system_id}.{page_id}.{step.target}.")
+                    if not approved_profile:
+                        raise PlatformValidationError(
+                            f"Application Profile version is not approved for {step.system_id}: {profile_version_id}."
+                        )
+                    if step.target:
+                        page_id = str(step.inputs.get("page_id") or step.inputs.get("page") or "")
+                        verified = conn.execute(
+                            """
+                            SELECT 1 FROM platform_semantic_targets
+                            WHERE project_id=%s AND profile_version_id=%s AND system_id=%s
+                              AND page_id=%s AND target_id=%s AND verified=TRUE
+                            LIMIT 1
+                            """,
+                            (project_id, profile_version_id, step.system_id, page_id, step.target)
+                        ).fetchone()
+                        if not verified:
+                            raise PlatformValidationError(
+                                f"Unverified UI target: {step.system_id}.{page_id}.{step.target}."
+                            )
             conn.execute(
                 "UPDATE platform_workflows SET status='APPROVED',updated_at=NOW() WHERE project_id=%s AND workflow_id=%s AND version=%s",
                 (project_id, workflow_id, version)
@@ -336,9 +354,44 @@ class PlatformRepository:
             if not row or not environment:
                 raise PlatformValidationError("Approved workflow or active environment not found.")
             definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+            workflow = WorkflowSpec.from_dict(definition)
+            connection_rows = conn.execute(
+                """
+                SELECT system_id,base_url,secret_ref,allowed_hosts,settings
+                FROM platform_system_connections
+                WHERE project_id=%s AND environment_id=%s
+                """,
+                (project_id, environment_id)
+            ).fetchall()
+            by_system = {str(item["system_id"]): item for item in connection_rows}
+            missing_systems = set(workflow.system_ids) - set(by_system)
+            if missing_systems:
+                raise PlatformValidationError(
+                    f"Environment {environment_id} has no connection for systems: {sorted(missing_systems)}."
+                )
+            environment_snapshot = {}
+            for system_id in workflow.system_ids:
+                item = by_system[system_id]
+                hosts = item["allowed_hosts"]
+                if isinstance(hosts, str):
+                    hosts = json.loads(hosts)
+                settings = item["settings"]
+                if isinstance(settings, str):
+                    settings = json.loads(settings)
+                environment_snapshot[system_id] = {
+                    "base_url": item["base_url"],
+                    "secret_ref": item["secret_ref"],
+                    "allowed_hosts": hosts,
+                    "settings": settings,
+                }
         return queue.enqueue(
             job_id=str(uuid.uuid4()), project_id=project_id, environment_id=environment_id,
-            workflow_id=workflow_id, payload={"workflow": definition, "context": context or {}},
+            workflow_id=workflow_id,
+            payload={
+                "workflow": definition,
+                "context": context or {},
+                "environment_snapshot": environment_snapshot,
+            },
             priority=priority, idempotency_key=idempotency_key, requested_by=actor_id,
         )
 
