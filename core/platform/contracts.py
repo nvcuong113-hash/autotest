@@ -22,8 +22,18 @@ def assert_no_embedded_secrets(value: Any, path: str = "value") -> None:
     if isinstance(value, dict):
         for key, child in value.items():
             normalized = str(key).strip().lower().replace("-", "_")
-            is_secret_ref = normalized in {"secret_ref", "secret_reference"}
-            if not is_secret_ref and any(marker in normalized for marker in _FORBIDDEN_MARKERS):
+            is_secret_ref = (
+                normalized in {"secret_ref", "secret_reference"}
+                or normalized.endswith("_secret_ref")
+                or normalized.endswith("_secret_reference")
+            )
+            is_secret_metadata = normalized in {"secret_header", "secret_prefix"}
+            if is_secret_ref and child not in (None, ""):
+                if not isinstance(child, str) or not child.startswith("secret://"):
+                    raise PlatformValidationError(
+                        f"Secret reference at {path}.{key} must use secret://..."
+                    )
+            elif not is_secret_metadata and any(marker in normalized for marker in _FORBIDDEN_MARKERS):
                 raise PlatformValidationError(
                     f"Do not store secrets directly at {path}.{key}; use a secret_ref."
                 )
