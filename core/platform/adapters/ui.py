@@ -141,10 +141,12 @@ class PlaywrightUIAdapter:
 class AsyncPlaywrightSessions:
     """Lifecycle manager for per-system isolated asynchronous browser contexts."""
     def __init__(self, base_urls: dict[str, str], headless: bool = True,
-                 viewport: dict[str, int] | None = None):
+                 viewport: dict[str, int] | None = None,
+                 storage_states: dict[str, dict[str, Any]] | None = None):
         self.base_urls = dict(base_urls)
         self.headless = headless
         self.viewport = viewport or {"width": 1280, "height": 800}
+        self.storage_states = dict(storage_states or {})
         self.playwright = None
         self.browser = None
         self.contexts: dict[str, Any] = {}
@@ -165,10 +167,13 @@ class AsyncPlaywrightSessions:
                 parsed = urlparse(base_url)
                 if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1"}:
                     raise PlatformValidationError(f"Remote system {system_id} must use HTTPS.")
-                context = await self.browser.new_context(
-                    base_url=base_url, viewport=self.viewport,
-                    ignore_https_errors=False,
-                )
+                context_options = {
+                    "base_url": base_url, "viewport": self.viewport,
+                    "ignore_https_errors": False,
+                }
+                if system_id in self.storage_states:
+                    context_options["storage_state"] = self.storage_states[system_id]
+                context = await self.browser.new_context(**context_options)
                 self.contexts[system_id] = context
                 self.pages[system_id] = await context.new_page()
         except Exception:
