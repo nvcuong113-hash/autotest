@@ -85,20 +85,42 @@ class WorkflowEngine:
             callback = getattr(self.observer, "on_event", self.observer)
             callback(event)
 
+    def _emit_step_result(self, step: StepSpec, result: StepResult) -> None:
+        self._emit({
+            "event": "step_finished",
+            "step_id": step.step_id,
+            "system_id": step.system_id,
+            "module_id": step.module_id,
+            "status": result.status.value,
+            "attempt": result.attempts,
+            "duration_ms": result.duration_ms,
+            "message": result.message[:500],
+            "output_keys": sorted(map(str, result.outputs.keys())),
+            "evidence": result.evidence[:10],
+        })
+
     async def _one(self, step: StepSpec, context: dict[str, Any], semaphore: asyncio.Semaphore) -> StepResult:
         adapter = self.adapters.get(step.adapter)
         if adapter is None:
-            return StepResult(step.step_id, ExecutionStatus.BLOCKED, message=f"No adapter registered for {step.adapter}.")
+            result = StepResult(step.step_id, ExecutionStatus.BLOCKED, message=f"No adapter registered for {step.adapter}.")
+            self._emit_step_result(step, result)
+            return result
         try:
             inputs = _resolve(step.inputs, context)
         except PlatformValidationError as exc:
-            return StepResult(step.step_id, ExecutionStatus.BLOCKED, message=str(exc))
+            result = StepResult(step.step_id, ExecutionStatus.BLOCKED, message=str(exc))
+            self._emit_step_result(step, result)
+            return result
         step = StepSpec(**{**step.__dict__, "inputs": inputs})
         started, attempts = time.monotonic(), 0
         async with semaphore:
             while True:
                 attempts += 1
-                self._emit({"event": "step_started", "step_id": step.step_id, "attempt": attempts})
+                self._emit({
+                    "event": "step_started", "step_id": step.step_id,
+                    "system_id": step.system_id, "module_id": step.module_id,
+                    "attempt": attempts,
+                })
                 try:
                     operation = adapter.execute(step, context)
                     result = await asyncio.wait_for(operation, step.timeout_seconds) if inspect.isawaitable(operation) else operation
@@ -106,17 +128,20 @@ class WorkflowEngine:
                         raise TypeError("Adapter must return StepResult.")
                     result.step_id, result.attempts = step.step_id, attempts
                     result.duration_ms = int((time.monotonic() - started) * 1000)
+                    self._emit_step_result(step, result)
                     if result.status == ExecutionStatus.FAILED and result.retryable and step.idempotent and attempts <= step.max_retries:
                         continue
-                    self._emit({"event": "step_finished", "step_id": step.step_id, "status": result.status.value})
                     return result
                 except asyncio.TimeoutError:
                     result = StepResult(step.step_id, ExecutionStatus.FAILED, message="Step timeout.", retryable=True, attempts=attempts)
+                    self._emit_step_result(step, result)
                     if step.idempotent and attempts <= step.max_retries:
                         continue
                     return result
                 except Exception as exc:
-                    return StepResult(step.step_id, ExecutionStatus.FAILED, message=f"Adapter error: {type(exc).__name__}.", attempts=attempts)
+                    result = StepResult(step.step_id, ExecutionStatus.FAILED, message=f"Adapter error: {type(exc).__name__}.", attempts=attempts)
+                    self._emit_step_result(step, result)
+                    return result
 
     async def run(self, workflow: WorkflowSpec, initial_context: dict[str, Any] | None = None,
                   known_systems: set[str] | None = None,
@@ -144,7 +169,11 @@ class WorkflowEngine:
                     runnable.append(step)
                 else:
                     results[sid] = StepResult(sid, ExecutionStatus.SKIPPED, message="Dependency or run condition not satisfied.")
-                    self._emit({"event": "step_skipped", "step_id": sid})
+                    self._emit({
+                        "event": "step_skipped", "step_id": sid,
+                        "system_id": step.system_id, "module_id": step.module_id,
+                        "status": ExecutionStatus.SKIPPED.value, "message": "Dependency or run condition not satisfied.",
+                    })
             # Nodes in one topological layer have no dependency edges between them.
             batch_results = await asyncio.gather(*(self._one(step, context, semaphore) for step in runnable))
             for result in batch_results:
