@@ -43,6 +43,7 @@ def draft_workflow(request: str, topology: dict[str, Any],
         "systems": systems,
         "summary": summary,
         "approved_semantic_targets": approved_targets or {},
+        "bind_each_UI_system_to_its_approved_profile_version": True,
         "requirements": requirement_context or [],
         "rules": [
             "Use only declared systems and modules.",
@@ -61,6 +62,26 @@ def draft_workflow(request: str, topology: dict[str, Any],
     if not isinstance(generated, dict):
         raise PlatformValidationError("AI did not return a workflow object.")
     workflow = WorkflowSpec.from_dict(generated)
+    # The profile binding is frozen at draft time so a later mapping change cannot
+    # silently alter what this workflow was designed against.
+    profile_versions = dict(workflow.profile_versions)
+    system_profiles = {
+        item["system_id"]: str(item.get("approved_profile_version_id") or "")
+        for item in topology["systems"]
+    }
+    for step in workflow.steps:
+        if step.adapter == "ui":
+            supplied = profile_versions.get(step.system_id)
+            expected = system_profiles.get(step.system_id, "")
+            if supplied and expected and supplied != expected:
+                raise PlatformValidationError(
+                    f"Workflow profile version does not match topology for {step.system_id}."
+                )
+            if not supplied and expected:
+                profile_versions[step.system_id] = expected
+    if profile_versions != workflow.profile_versions:
+        from dataclasses import replace
+        workflow = replace(workflow, profile_versions=profile_versions)
     known_systems = {item["system_id"] for item in topology["systems"]}
     known_modules = {
         item["system_id"]: {module["module_id"] for module in item.get("modules", [])}
