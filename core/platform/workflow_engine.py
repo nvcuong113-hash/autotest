@@ -9,6 +9,9 @@ from core.platform.contracts import ExecutionStatus, PlatformValidationError, St
 class StepAdapter(Protocol):
     async def execute(self, step: StepSpec, context: dict[str, Any]) -> StepResult: ...
 
+class WorkflowObserver(Protocol):
+    def on_event(self, event: dict[str, Any]) -> None: ...
+
 def validate_workflow(workflow: WorkflowSpec, known_systems: set[str] | None = None,
                       known_modules: dict[str, set[str]] | None = None) -> list[list[str]]:
     """Validate system/module references and return deterministic DAG execution layers."""
